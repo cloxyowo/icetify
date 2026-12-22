@@ -1,6 +1,10 @@
 package com.icetify
 
 import android.net.Uri
+import android.app.PendingIntent
+import android.content.Intent
+import android.os.*
+import androidx.media3.session.*
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -59,7 +63,40 @@ class PlaybackService : MediaSessionService() {
                 }
             }
         })
+        setMediaNotificationProvider(DefaultMediaNotificationProvider.Builder(this).build()
+            .apply { setSmallIcon(R.drawable.ic_stat) })
+        val shuffle = SessionCommand("shuffle", Bundle.EMPTY)
+        val repeat = SessionCommand("repeat", Bundle.EMPTY)
+        fun button(icon: Int, name: String, command: SessionCommand) =
+            CommandButton.Builder(icon).setDisplayName(name).setSessionCommand(command).build()
+        fun buttons() = listOf(
+            button(if (player.shuffleModeEnabled) CommandButton.ICON_SHUFFLE_ON else CommandButton.ICON_SHUFFLE_OFF, "Shuffle", shuffle),
+            button(when (player.repeatMode) {
+                Player.REPEAT_MODE_ONE -> CommandButton.ICON_REPEAT_ONE
+                Player.REPEAT_MODE_ALL -> CommandButton.ICON_REPEAT_ALL
+                else -> CommandButton.ICON_REPEAT_OFF
+            }, "Repeat", repeat))
+        player.addListener(object : Player.Listener {
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) { session?.setMediaButtonPreferences(buttons()) }
+            override fun onRepeatModeChanged(repeatMode: Int) { session?.setMediaButtonPreferences(buttons()) }
+        })
+        timer.post(object : Runnable {
+            override fun run() {
+                if (sleepAt != 0L && SystemClock.elapsedRealtime() >= sleepAt) { sleepAt = 0L; player.pause() }
+                timer.postDelayed(this, 5000)
+            }
+        })
         session = MediaSession.Builder(this, player).setCallback(object : MediaSession.Callback {
+            override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo) =
+                MediaSession.ConnectionResult.AcceptedResultBuilder(session).setAvailableSessionCommands(
+                    MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(shuffle).add(repeat).build()
+                ).build()
+            override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo,
+                                         customCommand: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
+                if (customCommand == shuffle) player.shuffleModeEnabled = !player.shuffleModeEnabled
+                if (customCommand == repeat) player.repeatMode = (player.repeatMode + 1) % 3
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
             override fun onAddMediaItems(
                 mediaSession: MediaSession,
                 controller: MediaSession.ControllerInfo,
@@ -67,12 +104,15 @@ class PlaybackService : MediaSessionService() {
             ): ListenableFuture<MutableList<MediaItem>> = Futures.immediateFuture(
                 mediaItems.map { it.buildUpon().setUri(it.requestMetadata.mediaUri).build() }.toMutableList()
             )
-        }).build()
+        }).setSessionActivity(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE)).setMediaButtonPreferences(buttons()).build()
     }
+    private val timer = Handler(Looper.getMainLooper())
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onDestroy() {
+        timer.removeCallbacksAndMessages(null)
         session?.run { player.release(); release() }
         session = null
         super.onDestroy()

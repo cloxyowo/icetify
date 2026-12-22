@@ -4,6 +4,8 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -87,6 +89,10 @@ fun LyricsScreen(track: Track, player: MediaController, playing: Boolean, onClos
         while (true) { value = player.currentPosition; delay(40) }
     }
     BackHandler(onBack = onClose)
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember { context.getSharedPreferences("icetify", android.content.Context.MODE_PRIVATE) }
+    var style by remember { mutableStateOf(prefs.getString("lyricStyle", "Glow")!!) }
+    var offset by remember(track.id) { mutableLongStateOf(0L) }
 
     Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
         Aurora(track.art)
@@ -100,6 +106,14 @@ fun LyricsScreen(track: Track, player: MediaController, playing: Boolean, onClos
                 }
                 IconTap(Icons.Down, "Close lyrics", size = 30.dp, onClick = onClose)
             }
+            Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+                listOf("Glow", "Bounce", "Wave", "Rise", "Typewriter").forEach {
+                    Pill(it, it == style) { style = it; prefs.edit().putString("lyricStyle", it).apply() }
+                }
+                Pill("Earlier") { offset += 500 }
+                Pill("Later") { offset -= 500 }
+                if (offset != 0L) Pill("Reset ${offset / 1000f}s") { offset = 0 }
+            }
             Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
                 val lines = result?.getOrNull()
                 when {
@@ -107,7 +121,7 @@ fun LyricsScreen(track: Track, player: MediaController, playing: Boolean, onClos
                     lines == null -> Text("Couldn't load lyrics. Tap to retry.", color = Dim,
                         modifier = Modifier.press { retry++ }.padding(16.dp))
                     lines.isEmpty() -> Text("No lyrics for this one", color = Dim)
-                    else -> key(track.id) { Lines(lines, position) { player.seekTo(it) } }
+                    else -> key(track.id) { Lines(lines, position + offset, style) { player.seekTo((it - offset).coerceAtLeast(0)) } }
                 }
             }
             Box(Modifier.fillMaxWidth().padding(12.dp), Alignment.Center) {
@@ -122,7 +136,7 @@ fun LyricsScreen(track: Track, player: MediaController, playing: Boolean, onClos
 }
 
 @Composable
-private fun Lines(lines: List<Line>, position: Long, onSeek: (Long) -> Unit) {
+private fun Lines(lines: List<Line>, position: Long, style: String, onSeek: (Long) -> Unit) {
     val synced = lines.firstOrNull()?.let { it.time >= 0 } == true
     val active = if (synced) lines.indexOfLast { it.time <= position + 150 } else -1
     val scroll = rememberLazyListState()
@@ -173,7 +187,15 @@ private fun Lines(lines: List<Line>, position: Long, onSeek: (Long) -> Unit) {
                         val length = minOf(end - line.time, line.text.length * 90L + 500).coerceAtLeast(1)
                         val lit = if (on) (position + 150 - line.time).toFloat() / length * line.text.length
                             else 0f
-                        Text(buildAnnotatedString {
+                        val size = if (synced) 29.sp else 22.sp
+                        if (on && style == "Typewriter") {
+                            val n = lit.toInt().coerceIn(0, line.text.length)
+                            Text(buildAnnotatedString {
+                                append(line.text.take(n))
+                                withStyle(SpanStyle(color = Color.Transparent)) { append(line.text.drop(n)) }
+                            }, color = Color.White, fontSize = size, lineHeight = 36.sp, fontWeight = FontWeight.ExtraBold)
+                        } else if (on && style != "Glow") MovingWords(line.text, lit, position, style)
+                        else Text(buildAnnotatedString {
                             var start = 0
                             line.text.split(" ").forEach { word ->
                                 val fill = ((lit - start) / word.length.coerceAtLeast(1)).coerceIn(0f, 1f)
@@ -183,7 +205,7 @@ private fun Lines(lines: List<Line>, position: Long, onSeek: (Long) -> Unit) {
                                 withStyle(SpanStyle(color = color, shadow = glow)) { append("$word ") }
                                 start += word.length + 1
                             }
-                        }, fontSize = if (synced) 29.sp else 22.sp, lineHeight = if (synced) 36.sp else 30.sp,
+                        }, fontSize = size, lineHeight = if (synced) 36.sp else 30.sp,
                             fontWeight = FontWeight.ExtraBold)
                     }
                 }
@@ -203,6 +225,27 @@ private fun Dots(on: Boolean, position: Long, start: Long, end: Long) {
             Box(Modifier.size(12.dp)
                 .graphicsLayer { if (on) { scaleX = breathe; scaleY = breathe } }
                 .background(Color.White.copy(alpha = 0.3f + 0.7f * (done - i).coerceIn(0f, 1f)), CircleShape))
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MovingWords(text: String, lit: Float, position: Long, style: String) {
+    FlowRow {
+        var start = 0
+        text.split(" ").forEachIndexed { i, word ->
+            val fill = ((lit - start) / word.length.coerceAtLeast(1)).coerceIn(0f, 1f)
+            start += word.length + 1
+            Text("$word ", Modifier.graphicsLayer {
+                val arc = kotlin.math.sin(fill * Math.PI).toFloat()
+                when (style) {
+                    "Bounce" -> { translationY = -arc * 12.dp.toPx(); scaleX = 1f + arc * 0.12f; scaleY = scaleX }
+                    "Wave" -> translationY = kotlin.math.sin(position / 180.0 - i * 0.8).toFloat() * 4.dp.toPx()
+                    "Rise" -> { translationY = (1f - fill) * 14.dp.toPx(); alpha = 0.15f + 0.85f * fill }
+                }
+            }, color = if (style == "Rise") Color.White else lerp(Color(0x55FFFFFF), Color.White, fill),
+                fontSize = 29.sp, lineHeight = 36.sp, fontWeight = FontWeight.ExtraBold)
         }
     }
 }

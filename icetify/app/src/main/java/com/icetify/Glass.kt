@@ -36,6 +36,9 @@ val Ice = Color(0xFF9BD8FF)
 val Ink = Color(0xFF070A14)
 val Dim = Color(0xB3FFFFFF)
 
+var festive by mutableStateOf(false)
+var sleepAt by mutableLongStateOf(0L)
+
 /** What the glass looks through: a recorded layer and where it sits. */
 class Backdrop(val layer: GraphicsLayer) {
     var coords by mutableStateOf<LayoutCoordinates?>(null)
@@ -117,9 +120,9 @@ fun Aurora(art: String, modifier: Modifier = Modifier) {
                 val o = Offset(size.width * x, size.height * y)
                 drawCircle(Brush.radialGradient(listOf(c, Color.Transparent), o, size.width * 0.8f), size.width * 0.8f, o)
             }
-            orb(Color(0x886B4CE6), 0.1f + 0.4f * t, 0.15f)
-            orb(Color(0x771FA2C9), 0.9f - 0.3f * t, 0.6f + 0.1f * t)
-            orb(Color(0x55D0457A), 0.2f + 0.5f * t, 0.95f)
+            orb(Color(if (festive) 0x99D11F3A else 0x886B4CE6), 0.1f + 0.4f * t, 0.15f)
+            orb(Color(if (festive) 0x88128A4A else 0x771FA2C9), 0.9f - 0.3f * t, 0.6f + 0.1f * t)
+            orb(Color(if (festive) 0x66E0A030 else 0x55D0457A), 0.2f + 0.5f * t, 0.95f)
         })
         androidx.compose.animation.Crossfade(art, animationSpec = tween(800), label = "bg") {
             if (it.isNotEmpty()) AsyncImage(it, null, Modifier.fillMaxSize().graphicsLayer {
@@ -163,5 +166,19 @@ fun Heart(on: Boolean, size: Dp = 22.dp, onClick: () -> Unit) {
     }
     Box(Modifier.graphicsLayer { scaleX = pop.value; scaleY = pop.value }) {
         IconTap(Icons.Heart, if (on) "Remove from favorites" else "Add to favorites", tint, size, onClick)
+    }
+}
+
+@Composable
+fun Snow() {
+    val t by produceState(0L) { while (true) withFrameMillis { value = it } }
+    val flakes = remember { List(90) { Triple(Math.random().toFloat(), Math.random().toFloat(), Math.random().toFloat()) } }
+    Canvas(Modifier.fillMaxSize()) {
+        val s = (t % 1_000_000) / 1000f
+        flakes.forEachIndexed { i, (x, y, z) ->
+            drawCircle(Color.White.copy(alpha = 0.35f + 0.5f * z), (1.5f + 2.5f * z).dp.toPx(),
+                Offset(x * size.width + kotlin.math.sin(s + i) * 14.dp.toPx(),
+                    (y + s * (0.04f + 0.08f * z)) % 1f * size.height))
+        }
     }
 }

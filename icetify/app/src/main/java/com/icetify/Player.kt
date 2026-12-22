@@ -152,8 +152,15 @@ fun NowPlaying(track: Track, player: MediaController, version: Int, liked: Boole
                             }
                         }
                     }
-                    Text("Queue", Modifier.fillMaxWidth().padding(8.dp, 24.dp, 8.dp, 8.dp), color = Color.White,
-                        fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    Row(Modifier.fillMaxWidth().padding(8.dp, 24.dp, 8.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Queue", Modifier.weight(1f), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        // position ticks, so the minutes left stay fresh
+                        val left = position.let { if (sleepAt == 0L) 0L else (sleepAt - android.os.SystemClock.elapsedRealtime() + 59_999) / 60_000 }
+                        Pill(if (left > 0) "Sleep in $left min" else "Sleep timer", left > 0) {
+                            val next = listOf(15L, 30L, 45L, 60L).firstOrNull { it > left }
+                            sleepAt = if (next == null) 0L else android.os.SystemClock.elapsedRealtime() + next * 60_000
+                        }
+                    }
                 }
             }
             itemsIndexed(queue) { i, t ->

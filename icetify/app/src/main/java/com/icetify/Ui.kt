@@ -85,7 +85,7 @@ fun TrackRow(track: Track, onClick: () -> Unit, modifier: Modifier = Modifier, a
 }
 
 @Composable
-private fun Pill(text: String, on: Boolean = false, onClick: () -> Unit) {
+fun Pill(text: String, on: Boolean = false, onClick: () -> Unit) {
     val fill by animateColorAsState(if (on) Ice else Color(0x22FFFFFF), label = "pill")
     Box(Modifier.press(onClick).clip(CircleShape).background(fill).padding(horizontal = 16.dp, vertical = 9.dp)) {
         Text(text, color = if (on) Ink else Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
@@ -131,6 +131,17 @@ fun Home(player: MediaController?) {
     var failed by remember { mutableStateOf(false) }
     var retry by remember { mutableIntStateOf(0) }
     var full by remember { mutableStateOf(false) }
+    remember { festive = prefs.getBoolean("festive", false) }
+    var taps by remember { mutableIntStateOf(0) }
+    LaunchedEffect(taps) {
+        if (taps >= 3) {
+            festive = !festive
+            prefs.edit().putBoolean("festive", festive).apply()
+            android.widget.Toast.makeText(context, if (festive) "Merry Christmas! 🎄" else "Christmas mode off",
+                android.widget.Toast.LENGTH_SHORT).show()
+            taps = 0
+        } else if (taps > 0) { delay(500); taps = 0 }
+    }
 
     // Redraw on player events instead of polling
     var version by remember { mutableIntStateOf(0) }
@@ -253,7 +264,9 @@ fun Home(player: MediaController?) {
 
         Column(Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(horizontal = 12.dp)
             .onSizeChanged { top = with(density) { it.height.toDp() } }) {
-            Text("Icetify", Modifier.padding(start = 8.dp, top = 8.dp, bottom = 10.dp), color = Color.White,
+            Text(if (festive) "Icetify 🎄" else "Icetify", Modifier
+                .clickable(interactionSource = null, indication = null) { taps++ }
+                .padding(start = 8.dp, top = 8.dp, bottom = 10.dp), color = Color.White,
                 fontSize = 32.sp, fontWeight = FontWeight.Black, letterSpacing = (-1).sp)
             Row(Modifier.fillMaxWidth().glass(backdrop).height(54.dp).padding(start = 20.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
@@ -294,6 +307,7 @@ fun Home(player: MediaController?) {
             if (track != null && player != null) NowPlaying(track, player, version, liked(track),
                 { toggle(track) }, { full = false })
         }
+        if (festive) Snow()
     }
     BackHandler(inPlaylists && open != null) { open = null }
     BackHandler(full) { full = false }
