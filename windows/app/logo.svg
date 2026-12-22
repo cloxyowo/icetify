@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="147 112 294 288">
+<defs><linearGradient id="rim" x1="0" y1="0" x2=".8" y2="1"><stop stop-color="#fff"/><stop offset=".5" stop-color="#A9DDFF"/><stop offset="1" stop-color="#7467E6"/></linearGradient>
+<linearGradient id="table" x1="0" y1="0" x2=".7" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#8FD2FF"/></linearGradient></defs>
+<g stroke-linejoin="round">
+<polygon points="158,166 206,126 430,241 430,271 206,386 158,346" fill="#9BD8FF" stroke="#9BD8FF" stroke-width="14"/>
+<polygon points="158,166 206,126 430,241 430,271 206,386 158,346" fill="none" stroke="url(#rim)" stroke-width="14"/>
+<polygon points="158,166 206,126 212,196" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="1"/>
+<polygon points="206,126 318,184 212,196" fill="#E6F6FF" stroke="#E6F6FF" stroke-width="1"/>
+<polygon points="318,184 322,256 212,196" fill="#B9E4FF" stroke="#B9E4FF" stroke-width="1"/>
+<polygon points="318,184 430,241 322,256" fill="#D3EEFF" stroke="#D3EEFF" stroke-width="1"/>
+<polygon points="430,241 430,271 322,256" fill="#8FCFFF" stroke="#8FCFFF" stroke-width="1"/>
+<polygon points="430,271 318,328 322,256" fill="#5C9DF2" stroke="#5C9DF2" stroke-width="1"/>
+<polygon points="318,328 212,316 322,256" fill="#6E86F0" stroke="#6E86F0" stroke-width="1"/>
+<polygon points="318,328 206,386 212,316" fill="#7B6CE8" stroke="#7B6CE8" stroke-width="1"/>
+<polygon points="206,386 158,346 212,316" fill="#5E6FE6" stroke="#5E6FE6" stroke-width="1"/>
+<polygon points="158,346 158,256 212,316" fill="#79B8FA" stroke="#79B8FA" stroke-width="1"/>
+<polygon points="158,256 212,196 212,316" fill="#97D2FF" stroke="#97D2FF" stroke-width="1"/>
+<polygon points="158,256 158,166 212,196" fill="#C4E9FF" stroke="#C4E9FF" stroke-width="1"/>
+<polygon points="212,196 322,256 212,316" fill="url(#table)"/>
+<path d="M212,196 L322,256 L212,316Z M206,126 L212,196 L158,166 M158,346 L212,316 L206,386 M430,241 L322,256 L430,271 M318,184 L212,196 M318,184 L322,256 M318,328 L212,316 M318,328 L322,256 M158,256 L212,196 M158,256 L212,316" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="2.5"/>
+</g>
+</svg>

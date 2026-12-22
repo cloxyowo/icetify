@@ -2,50 +2,66 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src https: data:; media-src https:; style-src 'self' 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: data:; media-src https:; style-src 'self' 'unsafe-inline'">
 <title>Icetify</title>
+<link rel="icon" href="logo.svg">
 <link rel="stylesheet" href="style.css">
 </head>
-<body>
+<body class="idle">
 <div id="aurora"><i></i><i></i><i></i><div id="wash"></div></div>
 <div id="drag"></div>
 <div id="shell">
   <nav class="glass">
-    <h1 id="logo">Icetify</h1>
-    <div id="tabs"></div>
-    <div class="label">Playlists</div>
-    <div id="lists"></div>
+    <h1 id="logo"><img src="logo.svg" alt="" draggable="false"><span>Icetify</span></h1>
+    <div id="places" class="scroll"><div>
+      <div id="drop"></div>
+      <div id="tabs"></div>
+      <div class="label">Playlists</div>
+      <div id="lists"></div>
+    </div></div>
     <button class="pill on" id="import">Import playlist</button>
   </nav>
   <main>
-    <label class="glass" id="searchbar"><input id="search" placeholder="Search songs" spellcheck="false"></label>
-    <div id="chips" class="row"></div>
-    <div id="head" class="row"></div>
-    <div id="tracks" class="scroll"></div>
+    <div id="view" class="scroll">
+      <div id="chips"><div></div></div>
+      <div id="head"></div>
+      <div id="tracks"></div>
+      <div id="note"></div>
+    </div>
+    <div id="top">
+      <div class="glass" id="searchbar"><input id="search" placeholder="Search songs" aria-label="Search songs" spellcheck="false"></div>
+    </div>
   </main>
   <aside class="glass">
-    <div id="cover" class="art big"></div>
-    <div class="row between"><div class="names"><div id="npTitle">Nothing playing</div><div id="npArtist"></div></div><button class="icon heart" id="npHeart" title="Favorite"></button></div>
+    <button id="cover" class="art big" title="Open player" aria-label="Open player"></button>
+    <div class="row between"><div class="names"><div id="npTitle" class="marquee"></div><div id="npArtist"></div></div></div>
     <div class="row"><button class="pill" id="lyricsBtn">Lyrics</button><button class="pill" id="sleep">Sleep timer</button></div>
     <h2>Queue</h2>
-    <div id="queue" class="scroll"></div>
+    <div class="scroll"><div id="queue"></div></div>
   </aside>
   <footer class="glass">
-    <div class="mini"><div id="miniArt" class="art"></div><div class="names"><div id="miniTitle"></div><div id="miniArtist"></div></div></div>
+    <button class="mini" id="mini" title="Open player"><span id="miniArt" class="art"></span><span class="names"><span id="miniTitle"></span><span id="miniArtist"></span></span></button>
     <div class="transport"></div>
-    <label class="volume">Volume <input type="range" id="volume" min="0" max="1" step="0.01"></label>
+    <label class="volume"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3,9v6h4l5,5V4L7,9zM16.5,12c0,-1.77 -1.02,-3.29 -2.5,-4.03v8.05c1.48,-0.73 2.5,-2.25 2.5,-4.02z"/></svg><input type="range" id="volume" min="0" max="1" step="0.01" aria-label="Volume"></label>
   </footer>
 </div>
-<section id="lyrics" hidden>
-  <div id="lyricsArt"></div>
-  <header class="row between"><div class="row"><div id="lArt" class="art"></div><div class="names"><div id="lTitle"></div><div id="lArtist"></div></div></div><button class="pill" id="closeLyrics">Close</button></header>
-  <div class="row" id="styles"></div>
-  <div id="lines" class="scroll"></div>
-  <div class="transport"></div>
+<section id="full" hidden>
+  <div id="stage">
+    <div id="fullArt"><div id="fullCover" class="art"></div></div>
+    <div class="glass" id="panel">
+      <div class="row between"><div class="names"><div id="fullTitle" class="marquee"></div><div id="fullArtist"></div></div></div>
+      <div class="transport large"></div>
+    </div>
+  </div>
+  <div id="words">
+    <header class="row between"><div class="row" id="styles"></div></header>
+    <div id="lines" class="scroll"></div>
+  </div>
 </section>
-<dialog id="modal" class="glass"><form method="dialog"></form></dialog>
-<div id="toast"></div>
+<dialog id="modal" class="glass"><form method="dialog" tabindex="-1"></form></dialog>
+<div id="toast" role="status"></div>
 <audio id="audio"></audio>
+<script src="motion.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

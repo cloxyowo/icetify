@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<defs><linearGradient id="rim" x1="0" y1="0" x2=".8" y2="1"><stop stop-color="#fff"/><stop offset=".5" stop-color="#A9DDFF"/><stop offset="1" stop-color="#7467E6"/></linearGradient>
+<linearGradient id="table" x1="0" y1="0" x2=".7" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#8FD2FF"/></linearGradient>
+<radialGradient id="o1" gradientUnits="userSpaceOnUse" cx="90" cy="70" r="360"><stop stop-color="#7B4DFF" stop-opacity="0.95"/><stop offset="1" stop-color="#7B4DFF" stop-opacity="0"/></radialGradient>
+<radialGradient id="o2" gradientUnits="userSpaceOnUse" cx="470" cy="300" r="330"><stop stop-color="#12B5D8" stop-opacity="0.8"/><stop offset="1" stop-color="#12B5D8" stop-opacity="0"/></radialGradient>
+<radialGradient id="o3" gradientUnits="userSpaceOnUse" cx="150" cy="490" r="300"><stop stop-color="#F0508C" stop-opacity="0.75"/><stop offset="1" stop-color="#F0508C" stop-opacity="0"/></radialGradient>
+<radialGradient id="o4" gradientUnits="userSpaceOnUse" cx="270" cy="256" r="210"><stop stop-color="#9BD8FF" stop-opacity="0.5"/><stop offset="1" stop-color="#9BD8FF" stop-opacity="0"/></radialGradient>
+<linearGradient id="edge" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#fff" stop-opacity=".8"/><stop offset=".45" stop-color="#fff" stop-opacity=".08"/><stop offset="1" stop-color="#fff" stop-opacity=".4"/></linearGradient>
+<linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".22"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+<filter id="shadow" x="-30%" y="-30%" width="160%" height="170%"><feDropShadow dx="0" dy="16" stdDeviation="16" flood-color="#050818" flood-opacity=".6"/></filter></defs>
+<rect x="20" y="20" width="472" height="472" rx="124" fill="#0B1030"/>
+<rect x="20" y="20" width="472" height="472" rx="124" fill="url(#o1)"/>
+<rect x="20" y="20" width="472" height="472" rx="124" fill="url(#o2)"/>
+<rect x="20" y="20" width="472" height="472" rx="124" fill="url(#o3)"/>
+<rect x="20" y="20" width="472" height="472" rx="124" fill="url(#o4)"/>
+<path d="M20 144A124 124 0 0 1 144 20H368A124 124 0 0 1 492 144V190Q256 250 20 190Z" fill="url(#sheen)"/>
+<rect x="23" y="23" width="466" height="466" rx="121" fill="none" stroke="url(#edge)" stroke-width="6"/>
+<g filter="url(#shadow)" transform="translate(-39.5 -20.5) scale(1.08)"><g stroke-linejoin="round">
+<polygon points="158,166 206,126 430,241 430,271 206,386 158,346" fill="#9BD8FF" stroke="#9BD8FF" stroke-width="14"/>
+<polygon points="158,166 206,126 430,241 430,271 206,386 158,346" fill="none" stroke="url(#rim)" stroke-width="14"/>
+<polygon points="158,166 206,126 212,196" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="1"/>
+<polygon points="206,126 318,184 212,196" fill="#E6F6FF" stroke="#E6F6FF" stroke-width="1"/>
+<polygon points="318,184 322,256 212,196" fill="#B9E4FF" stroke="#B9E4FF" stroke-width="1"/>
+<polygon points="318,184 430,241 322,256" fill="#D3EEFF" stroke="#D3EEFF" stroke-width="1"/>
+<polygon points="430,241 430,271 322,256" fill="#8FCFFF" stroke="#8FCFFF" stroke-width="1"/>
+<polygon points="430,271 318,328 322,256" fill="#5C9DF2" stroke="#5C9DF2" stroke-width="1"/>
+<polygon points="318,328 212,316 322,256" fill="#6E86F0" stroke="#6E86F0" stroke-width="1"/>
+<polygon points="318,328 206,386 212,316" fill="#7B6CE8" stroke="#7B6CE8" stroke-width="1"/>
+<polygon points="206,386 158,346 212,316" fill="#5E6FE6" stroke="#5E6FE6" stroke-width="1"/>
+<polygon points="158,346 158,256 212,316" fill="#79B8FA" stroke="#79B8FA" stroke-width="1"/>
+<polygon points="158,256 212,196 212,316" fill="#97D2FF" stroke="#97D2FF" stroke-width="1"/>
+<polygon points="158,256 158,166 212,196" fill="#C4E9FF" stroke="#C4E9FF" stroke-width="1"/>
+<polygon points="212,196 322,256 212,316" fill="url(#table)"/>
+<path d="M212,196 L322,256 L212,316Z M206,126 L212,196 L158,166 M158,346 L212,316 L206,386 M430,241 L322,256 L430,271 M318,184 L212,196 M318,184 L322,256 M318,328 L212,316 M318,328 L322,256 M158,256 L212,196 M158,256 L212,316" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="2.5"/>
+</g></g>
+</svg>
