@@ -93,7 +93,8 @@ fun LyricsScreen(track: Track, player: MediaController, version: Int, liked: Boo
     val context = androidx.compose.ui.platform.LocalContext.current
     val prefs = remember { context.getSharedPreferences("icetify", android.content.Context.MODE_PRIVATE) }
     var style by remember { mutableStateOf(prefs.getString("lyricStyle", "Glow")!!) }
-    var offset by remember(track.id) { mutableLongStateOf(0L) }
+    var offset by remember(track.id) { mutableLongStateOf(prefs.getLong("offset_${track.id}", 0L)) }
+    fun shift(to: Long) { offset = to; prefs.edit().putLong("offset_${track.id}", to).apply() }
 
     Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
         Aurora(track.art)
@@ -112,9 +113,9 @@ fun LyricsScreen(track: Track, player: MediaController, version: Int, liked: Boo
                 listOf("Glow", "Bounce", "Wave", "Rise", "Typewriter").forEach {
                     Pill(it, it == style) { style = it; prefs.edit().putString("lyricStyle", it).apply() }
                 }
-                Pill("Earlier") { offset += 500 }
-                Pill("Later") { offset -= 500 }
-                if (offset != 0L) Pill("Reset ${offset / 1000f}s") { offset = 0 }
+                Pill("Earlier") { shift(offset + 500) }
+                Pill("Later") { shift(offset - 500) }
+                if (offset != 0L) Pill("Reset ${offset / 1000f}s") { shift(0L) }
             }
             Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
                 val lines = result?.getOrNull()

@@ -141,6 +141,7 @@ fun Home(player: MediaController?) {
     var open by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf<Track?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
     var online by remember { mutableStateOf(emptyList<Track>()) }
     var loading by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
@@ -231,6 +232,9 @@ fun Home(player: MediaController?) {
             Aurora(current?.art ?: "")
             LazyColumn(Modifier.fillMaxSize().safeDrawingPadding(), scroll,
                 contentPadding = PaddingValues(12.dp, top + 4.dp, 12.dp, bottom + 8.dp)) {
+                if (inPlaylists && open == null) item(key = "import") {
+                    Box(Modifier.padding(8.dp)) { Pill("Import playlist", true) { importing = true } }
+                }
                 if (inPlaylists && open == null) items(playlists, key = { "p:" + it.name }) { pl ->
                     Row(Modifier.animateItem().fillMaxWidth().padding(vertical = 5.dp).press { open = pl.name }
                         .clip(RoundedCornerShape(24.dp)).background(Color(0x1FFFFFFF)).padding(12.dp),
@@ -242,12 +246,12 @@ fun Home(player: MediaController?) {
                         }
                     }
                 }
-                if (inPlaylists && open != null) item(key = "actions") {
+                if ((inPlaylists && open != null) || (!browsing && (tab == 1 || tab == 2) && shown.isNotEmpty())) item(key = "actions") {
                     Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Pill("Back") { open = null }
+                        if (inPlaylists) Pill("Back") { open = null }
                         Pill("Play", true) { if (shown.isNotEmpty()) play(0, false) }
                         Pill("Shuffle") { if (shown.isNotEmpty()) play(shown.indices.random(), true) }
-                        Pill("Delete") { confirmDelete = true }
+                        if (inPlaylists) Pill("Delete") { confirmDelete = true }
                     }
                 }
                 if (browsing && loading) item(key = "loading") {
@@ -337,6 +341,12 @@ fun Home(player: MediaController?) {
                 val new = Playlist(name, ((old?.tracks ?: emptyList()) + t).distinctBy { it.id })
                 save(if (old == null) playlists + new else playlists.map { if (it.name == name) new else it })
             })
+    }
+    if (importing) ImportDialog({ importing = false }) { new ->
+        // Never overwrite a playlist that has the same name
+        val name = generateSequence(1) { it + 1 }.map { if (it == 1) new.name else "${new.name} ($it)" }
+            .first { n -> playlists.none { it.name == n } }
+        save(playlists + new.copy(name = name))
     }
     if (confirmDelete) AlertDialog({ confirmDelete = false },
         title = { Text("Delete $open?") },

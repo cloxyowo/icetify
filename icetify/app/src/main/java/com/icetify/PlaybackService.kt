@@ -48,18 +48,28 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
-        // Stream links can expire or be rejected: fetch a fresh one and retry once
+        // Stream links can expire or be rejected: fetch a fresh one and retry once, then move on
         player.addListener(object : Player.Listener {
             private var retried: String? = null
+            private var failedAt = 0L
+            private var skipped = 0
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) skipped = 0
+            }
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { retried = null }
             override fun onPlayerError(error: PlaybackException) {
                 Log.e("Icetify", "Playback failed", error)
                 val id = player.currentMediaItem?.mediaId ?: return
                 YouTube.forget(id)
-                if (retried != id) {
+                // A failure well past the last one is a new problem, so it gets its own retry
+                if (retried != id || player.currentPosition > failedAt + 10_000) {
                     retried = id
+                    failedAt = player.currentPosition
                     player.prepare()
                 } else {
                     Toast.makeText(this@PlaybackService, "Couldn't play this song", Toast.LENGTH_SHORT).show()
+                    // Stop after three in a row: probably offline
+                    if (player.hasNextMediaItem() && skipped++ < 2) { player.seekToNextMediaItem(); player.prepare() }
                 }
             }
         })
@@ -155,9 +165,22 @@ class PlaybackService : MediaSessionService() {
             }
         })
         Discord.attach(this, player)
+        restore(player)
+        player.addListener(object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION,
+                        Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED)) {
+                    persist(player, events.contains(Player.EVENT_TIMELINE_CHANGED))
+                    Widgets.playing = player.playWhenReady && player.playbackState != Player.STATE_IDLE &&
+                        player.playbackState != Player.STATE_ENDED
+                    Widgets.refresh(this@PlaybackService)
+                }
+            }
+        })
         timer.post(object : Runnable {
             override fun run() {
                 if (sleepAt != 0L && SystemClock.elapsedRealtime() >= sleepAt) { sleepAt = 0L; player.pause() }
+                if (player.isPlaying) persist(player, false)
                 timer.postDelayed(this, 5000)
             }
         })
@@ -181,9 +204,51 @@ class PlaybackService : MediaSessionService() {
             )
         }).setSessionActivity(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE)).setMediaButtonPreferences(buttons()).build()
+        // Lets a widget start playback with its notification when the app isn't open
+        addSession(session!!)
     }
     private val timer = Handler(Looper.getMainLooper())
     private val network = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    private fun prefs() = getSharedPreferences("icetify", MODE_PRIVATE)
+
+    /** Remembers the queue so the app and widgets can pick up where you left off. */
+    private fun persist(player: Player, queueChanged: Boolean) {
+        val edit = prefs().edit()
+        if (queueChanged) edit.putString("queue", encode(List(player.mediaItemCount) { player.getMediaItemAt(it).toTrack() }))
+        edit.putInt("queueIndex", player.currentMediaItemIndex).putLong("queueAt", player.currentPosition).apply()
+    }
+
+    private fun restore(player: Player) {
+        val saved = runCatching { decode(prefs().getString("queue", "[]")!!) }.getOrDefault(emptyList())
+        if (saved.isEmpty()) return
+        player.setMediaItems(saved.map { it.toMediaItem() },
+            prefs().getInt("queueIndex", 0).coerceIn(0, saved.lastIndex), prefs().getLong("queueAt", 0L))
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val result = super.onStartCommand(intent, flags, startId)
+        val player = session?.player ?: return result
+        fun start() { player.prepare(); player.play() }
+        when (intent?.action) {
+            Widgets.TOGGLE -> if (player.isPlaying) player.pause() else {
+                if (player.playbackState == Player.STATE_ENDED) player.seekTo(0L)
+                start()
+            }
+            Widgets.NEXT -> { player.seekToNext(); start() }
+            Widgets.PREV -> { player.seekToPrevious(); start() }
+            Widgets.PLAY_LIST -> {
+                val tracks = Widgets.tracks(this, intent.getStringExtra("list"))
+                if (tracks.isEmpty()) Toast.makeText(this, "That playlist is empty or gone", Toast.LENGTH_SHORT).show()
+                else {
+                    player.shuffleModeEnabled = true
+                    player.setMediaItems(tracks.map { it.toMediaItem() }, tracks.indices.random(), 0L)
+                    start()
+                }
+            }
+        }
+        return result
+    }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
@@ -194,7 +259,8 @@ class PlaybackService : MediaSessionService() {
         Cast.onChange = null
         Cast.close()
         network.shutdown()
-        session?.run { player.release(); release() }
+        Widgets.playing = false
+        session?.run { persist(player, true); Widgets.refresh(this@PlaybackService); player.release(); release() }
         session = null
         super.onDestroy()
     }

@@ -61,12 +61,28 @@ object YouTube {
             query, listOf(YoutubeSearchQueryHandlerFactory.MUSIC_SONGS), "")
         search.fetchPage()
         val marked = explicit.get()
-        return search.initialPage.items.filterIsInstance<StreamInfoItem>().map { item ->
-            val art = item.thumbnails.maxByOrNull { it.height }?.url.orEmpty()
-                .replace(Regex("=w\\d+-h\\d+"), "=w544-h544")
-            val id = item.url.substringAfter("v=").substringBefore("&")
-            Track(id, item.name, item.uploaderName.orEmpty(), art, id in marked)
-        }.distinctBy { it.id }
+        return search.initialPage.items.filterIsInstance<StreamInfoItem>()
+            .map { toTrack(it, marked) }.distinctBy { it.id }
+    }
+
+    private fun toTrack(item: StreamInfoItem, marked: Set<String> = emptySet()): Track {
+        val art = item.thumbnails.maxByOrNull { it.height }?.url.orEmpty()
+            .replace(Regex("=w\\d+-h\\d+"), "=w544-h544")
+        val id = item.url.substringAfter("v=").substringBefore("&")
+        return Track(id, item.name, item.uploaderName.orEmpty().removeSuffix(" - Topic"), art, id in marked)
+    }
+
+    /** Up to about 500 songs of a public or unlisted playlist. Blocking. */
+    fun playlist(listId: String): Playlist {
+        val list = ServiceList.YouTube.getPlaylistExtractor("https://www.youtube.com/playlist?list=$listId")
+        list.fetchPage()
+        var page = list.initialPage
+        val tracks = page.items.map { toTrack(it) }.toMutableList()
+        while (page.hasNextPage() && tracks.size < 500) {
+            page = list.getPage(page.nextPage)
+            tracks += page.items.map { toTrack(it) }
+        }
+        return Playlist(list.name, tracks)
     }
 
     /** Video ids that YouTube Music marks as explicit. Blocking. */
