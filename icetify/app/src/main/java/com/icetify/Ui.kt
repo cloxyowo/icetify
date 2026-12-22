@@ -7,6 +7,8 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -43,8 +45,8 @@ fun Art(url: String, modifier: Modifier) {
 }
 
 @Composable
-fun TrackRow(track: Track, onClick: () -> Unit, actions: @Composable RowScope.() -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 7.dp),
+fun TrackRow(track: Track, onClick: () -> Unit, modifier: Modifier = Modifier, actions: @Composable RowScope.() -> Unit) {
+    Row(modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Art(track.art, Modifier.size(54.dp))
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
@@ -74,6 +76,7 @@ fun Home(player: MediaController?) {
     var status by remember { mutableStateOf("Loading…") }
     var retry by remember { mutableIntStateOf(0) }
     var full by remember { mutableStateOf(false) }
+    val list = rememberLazyListState()
     var tick by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) { while (true) { delay(500); tick++ } }
 
@@ -147,7 +150,7 @@ fun Home(player: MediaController?) {
                 FilterChip(tab == it, { tab = it; query = ""; open = null }, { Text(it) })
             }
         }
-        LazyColumn(Modifier.weight(1f)) {
+        LazyColumn(Modifier.weight(1f), state = list) {
             if (inPlaylists && open == null) items(playlists, key = { "p:" + it.name }) { pl ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 6.dp).glass().clickable { open = pl.name }.padding(16.dp)) {
                     Text(pl.name, Modifier.weight(1f), color = Color.White, fontWeight = FontWeight.Bold)
@@ -167,7 +170,7 @@ fun Home(player: MediaController?) {
                     modifier = Modifier.clickable { retry++ }.padding(16.dp))
             }
             items(shown, key = { it.id }) { t ->
-                TrackRow(t, { play(shown.indexOf(t), player?.shuffleModeEnabled == true) }) {
+                TrackRow(t, { play(shown.indexOf(t), player?.shuffleModeEnabled == true) }, Modifier.animateItem()) {
                     TextButton({ toggle(t) }) { Text(heart(t), fontSize = 22.sp) }
                     TextButton({ menu = t }) { Text("⋯", fontSize = 22.sp) }
                     if (inPlaylists) TextButton({
@@ -177,7 +180,7 @@ fun Home(player: MediaController?) {
             }
         }
         if (current != null && player != null) {
-            Box(Modifier.glass().padding(horizontal = 10.dp)) {
+            Box(Modifier.animateContentSize().glass().padding(horizontal = 10.dp)) {
                 TrackRow(current, { full = true }) {
                     TextButton({ if (player.isPlaying) player.pause() else { player.prepare(); player.play() } }) {
                         Text(if (player.isPlaying) "⏸" else "▶", fontSize = 26.sp)
@@ -188,58 +191,3 @@ fun Home(player: MediaController?) {
     }
 }
 
-@Composable
-fun NowPlaying(track: Track, player: MediaController, tick: Int, heart: String, onHeart: () -> Unit, onClose: () -> Unit) {
-    var drag by remember { mutableStateOf<Float?>(null) }
-    val duration = player.duration.coerceAtLeast(1L).toFloat()
-    val position = player.currentPosition.toFloat().coerceIn(0f, duration)
-    fun time(ms: Float) = "%d:%02d".format((ms / 60000).toInt(), (ms / 1000).toInt() % 60)
-    val queue = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).toTrack() }
-
-    LazyColumn(Modifier.fillMaxSize().background(Backdrop).safeDrawingPadding().padding(20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        item {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                TextButton(onClose) { Text("⌄ Close") }
-                Art(track.art, Modifier.fillMaxWidth().aspectRatio(1f))
-                Spacer(Modifier.height(16.dp))
-                Text(track.title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 2)
-                Text(track.artist, color = Color.LightGray)
-                Column(Modifier.padding(top = 12.dp).glass().padding(12.dp)) {
-                    Slider(drag ?: position, { drag = it }, valueRange = 0f..duration,
-                        onValueChangeFinished = { drag?.let { player.seekTo(it.toLong()) }; drag = null })
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(time(drag ?: position), color = Color.Gray)
-                        Text(time(duration), color = Color.Gray)
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        TextButton({ player.seekToPrevious() }) { Text("⏮", fontSize = 28.sp) }
-                        TextButton({ if (player.isPlaying) player.pause() else { player.prepare(); player.play() } }) {
-                            Text(if (player.isPlaying) "⏸" else "▶", fontSize = 34.sp)
-                        }
-                        TextButton({ player.seekToNext() }) { Text("⏭", fontSize = 28.sp) }
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        TextButton({ player.shuffleModeEnabled = !player.shuffleModeEnabled }) {
-                            Text(if (player.shuffleModeEnabled) "Shuffle ✓" else "Shuffle")
-                        }
-                        TextButton(onHeart) { Text(heart, fontSize = 22.sp) }
-                        TextButton({ player.repeatMode = (player.repeatMode + 1) % 3 }) {
-                            Text(when (player.repeatMode) {
-                                Player.REPEAT_MODE_ONE -> "Repeat one"
-                                Player.REPEAT_MODE_ALL -> "Repeat all"
-                                else -> "Repeat off"
-                            })
-                        }
-                    }
-                }
-                Text("Queue", color = Color.White, modifier = Modifier.padding(top = 18.dp))
-            }
-        }
-        items(queue.size) { i ->
-            TrackRow(queue[i], { player.seekTo(i, 0L); player.prepare(); player.play() }) {
-                TextButton({ player.removeMediaItem(i) }) { Text("✕") }
-            }
-        }
-    }
-}
