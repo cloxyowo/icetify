@@ -2,7 +2,6 @@ package com.icetify
 
 import android.Manifest
 import android.content.ComponentName
-import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -17,8 +16,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -35,22 +32,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun Root() {
     val context = LocalContext.current
-    val audio = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
-        else Manifest.permission.READ_EXTERNAL_STORAGE
-    var granted by remember {
-        mutableStateOf(context.checkSelfPermission(audio) == PackageManager.PERMISSION_GRANTED)
-    }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        granted = context.checkSelfPermission(audio) == PackageManager.PERMISSION_GRANTED
-    }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     LaunchedEffect(Unit) {
-        if (!granted) ask.launch(
-            if (Build.VERSION.SDK_INT >= 33) arrayOf(audio, Manifest.permission.POST_NOTIFICATIONS) else arrayOf(audio)
-        )
-    }
-    var tracks by remember { mutableStateOf(emptyList<Track>()) }
-    LaunchedEffect(granted) {
-        if (granted) tracks = withContext(Dispatchers.IO) { scan(context) }
+        if (Build.VERSION.SDK_INT >= 33) ask.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
     var player by remember { mutableStateOf<MediaController?>(null) }
     DisposableEffect(Unit) {
@@ -59,5 +43,5 @@ fun Root() {
         future.addListener({ if (!future.isCancelled) player = future.get() }, context.mainExecutor)
         onDispose { MediaController.releaseFuture(future) }
     }
-    Home(tracks, player, granted)
+    Home(player)
 }
