@@ -9,8 +9,8 @@ android {
         applicationId = "com.icetify"
         minSdk = 29
         targetSdk = 37
-        versionCode = 9
-        versionName = "0.9"
+        versionCode = 10
+        versionName = "0.10"
     }
     buildFeatures { compose = true }
     compileOptions {
@@ -30,5 +30,7 @@ dependencies {
     implementation("androidx.media3:media3-session:1.9.0")
     implementation("io.coil-kt.coil3:coil-compose:3.3.0")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.3.0")
+    implementation("com.google.android.gms:play-services-cast-framework:22.3.1")
+    implementation("androidx.mediarouter:mediarouter:1.7.0")
     implementation("com.google.guava:guava:33.5.0-android")
 }

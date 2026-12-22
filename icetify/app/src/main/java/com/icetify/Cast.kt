@@ -17,7 +17,8 @@ import kotlin.concurrent.thread
 
 private const val AVT = "urn:schemas-upnp-org:service:AVTransport:1"
 
-data class Device(val name: String, val control: String)
+/** routeId is set for Google Cast devices, control for DLNA ones. */
+data class Device(val name: String, val control: String, val routeId: String? = null)
 
 /** DLNA casting: the TV pulls audio from a small server on this phone. */
 object Cast {
@@ -69,15 +70,18 @@ object Cast {
     @Volatile private var song: Pair<String, String>? = null
     private var server: ServerSocket? = null
 
-    fun load(d: Device, id: String, query: String, title: String) {
+    fun url(host: String, id: String, query: String): String {
         val s = server ?: ServerSocket(0).also { open ->
             server = open
             thread { while (!open.isClosed) runCatching { val client = open.accept(); thread { runCatching { serve(client) } } } }
         }
         song = id to query
-        val host = URL(d.control).host
         val ip = DatagramSocket().use { it.connect(InetAddress.getByName(host), 1900); it.localAddress.hostAddress }
-        val url = "http://$ip:${s.localPort}/$id.m4a"
+        return "http://$ip:${s.localPort}/$id.m4a"
+    }
+
+    fun load(d: Device, id: String, query: String, title: String) {
+        val url = url(URL(d.control).host, id, query)
         val meta = """<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="0" parentID="-1" restricted="1"><dc:title>${htmlEncode(title)}</dc:title><upnp:class>object.item.audioItem.musicTrack</upnp:class><res protocolInfo="http-get:*:audio/mp4:*">$url</res></item></DIDL-Lite>"""
         runCatching { send(d, "Stop") }
         send(d, "SetAVTransportURI", "<CurrentURI>$url</CurrentURI><CurrentURIMetaData>${htmlEncode(meta)}</CurrentURIMetaData>")
@@ -120,7 +124,12 @@ fun CastDialog(onClose: () -> Unit) {
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed = it }
     LaunchedEffect(Unit) { if (!allowed) ask.launch(permission) }
     var scan by remember { mutableIntStateOf(0) }
-    val devices by produceState<List<Device>?>(null, allowed, scan) {
+    var cast by remember { mutableStateOf(emptyList<Device>()) }
+    DisposableEffect(allowed, scan) {
+        val stop = if (allowed) GoogleCast.discover(context) { cast = it } else ({})
+        onDispose { stop() }
+    }
+    val dlna by produceState<List<Device>?>(null, allowed, scan) {
         value = null
         if (allowed) value = withContext(Dispatchers.IO) { runCatching { Cast.discover() }.getOrDefault(emptyList()) }
     }
@@ -128,11 +137,12 @@ fun CastDialog(onClose: () -> Unit) {
         title = { Text("Play on") },
         text = {
             Column {
-                val list = devices
+                // A TV found both ways is listed once, as Google Cast
+                val list = (cast + dlna.orEmpty()).distinctBy { it.name }
                 if (!allowed) Text("Allow Nearby devices to find your TV.")
-                else if (list == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                else if (dlna == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                 else if (list.isEmpty()) Text("No TVs or speakers found. Check that they're on the same Wi-Fi.")
-                else list.forEach { d ->
+                if (allowed) list.forEach { d ->
                     TextButton({ Cast.select(d); onClose() }, Modifier.fillMaxWidth()) {
                         Text(if (d == Cast.device) "${d.name} (playing)" else d.name, Modifier.fillMaxWidth())
                     }
