@@ -71,6 +71,7 @@ fun NowPlaying(track: Track, player: MediaController, version: Int, liked: Boole
     val swipe = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val backdrop = rememberBackdrop()
+    var lyrics by remember { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
         Aurora(track.art, Modifier.source(backdrop))
@@ -115,6 +116,10 @@ fun NowPlaying(track: Track, player: MediaController, version: Int, liked: Boole
                                     maxLines = 1, modifier = Modifier.basicMarquee())
                                 Text(track.artist, color = Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
+                            Box(Modifier.padding(horizontal = 8.dp).press { lyrics = true }.clip(CircleShape)
+                                .background(Color(0x30FFFFFF)).padding(horizontal = 14.dp, vertical = 8.dp)) {
+                                Text("Lyrics", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
                             Heart(liked, 30.dp, onHeart)
                         }
                         SeekBar(shownAt / duration, drag != null, { drag = it },
@@ -157,6 +162,10 @@ fun NowPlaying(track: Track, player: MediaController, version: Int, liked: Boole
                     IconTap(Icons.Close, "Remove from queue", Dim, 18.dp) { player.removeMediaItem(i) }
                 }
             }
+        }
+        AnimatedVisibility(lyrics, enter = slideInVertically(spring(0.85f, 300f)) { it } + fadeIn(),
+            exit = slideOutVertically(tween(280)) { it } + fadeOut()) {
+            LyricsScreen(track, player, playing) { lyrics = false }
         }
     }
 }
