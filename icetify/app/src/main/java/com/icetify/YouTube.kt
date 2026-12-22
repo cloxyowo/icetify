@@ -66,9 +66,10 @@ object YouTube {
     }
 
     private fun toTrack(item: StreamInfoItem, marked: Set<String> = emptySet()): Track {
+        val id = item.url.substringAfter("v=").substringBefore("&")
         val art = item.thumbnails.maxByOrNull { it.height }?.url.orEmpty()
             .replace(Regex("=w\\d+-h\\d+"), "=w544-h544")
-        val id = item.url.substringAfter("v=").substringBefore("&")
+            .ifEmpty { "https://i.ytimg.com/vi/$id/hqdefault.jpg" }
         return Track(id, item.name, item.uploaderName.orEmpty().removeSuffix(" - Topic"), art, id in marked)
     }
 
@@ -82,7 +83,8 @@ object YouTube {
             page = list.getPage(page.nextPage)
             tracks += page.items.map { toTrack(it) }
         }
-        return Playlist(list.name, tracks)
+        val cover = runCatching { list.thumbnails.maxByOrNull { it.height }?.url }.getOrNull().orEmpty()
+        return Playlist(list.name, tracks, cover)
     }
 
     /** Video ids that YouTube Music marks as explicit. Blocking. */

@@ -11,16 +11,18 @@ import androidx.compose.ui.unit.dp
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class Playlist(val name: String, val tracks: List<Track>)
+data class Playlist(val name: String, val tracks: List<Track>, val art: String = "") {
+    val cover get() = art.ifEmpty { tracks.firstOrNull { it.art.isNotEmpty() }?.art.orEmpty() }
+}
 
 fun decodePlaylists(text: String): List<Playlist> {
     val a = JSONArray(text)
     return (0 until a.length()).map { a.getJSONObject(it) }
-        .map { Playlist(it.getString("name"), decode(it.getJSONArray("tracks").toString())) }
+        .map { Playlist(it.getString("name"), decode(it.getJSONArray("tracks").toString()), it.optString("art")) }
 }
 
 fun encodePlaylists(list: List<Playlist>): String = JSONArray(list.map {
-    JSONObject().put("name", it.name).put("tracks", JSONArray(encode(it.tracks)))
+    JSONObject().put("name", it.name).put("art", it.art).put("tracks", JSONArray(encode(it.tracks)))
 }).toString()
 
 @Composable

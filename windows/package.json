@@ -1,0 +1,17 @@
+{
+  "name": "icetify",
+  "productName": "Icetify",
+  "version": "0.13.0",
+  "description": "Icetify for Windows",
+  "author": "cloxyowo",
+  "main": "main.js",
+  "scripts": { "start": "electron .", "dist": "electron-builder --win --publish never" },
+  "devDependencies": { "electron": "^39.0.0", "electron-builder": "^26.0.0" },
+  "build": {
+    "appId": "com.icetify.desktop",
+    "files": ["main.js", "preload.js", "app/**"],
+    "extraResources": [{ "from": "bin", "to": "bin" }],
+    "win": { "target": "nsis", "icon": "build/icon.png" },
+    "nsis": { "artifactName": "Icetify-Setup-${version}.exe" }
+  }
+}

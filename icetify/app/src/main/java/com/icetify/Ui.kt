@@ -175,12 +175,27 @@ fun Home(player: MediaController?) {
     fun save(list: List<Playlist>) {
         playlists = list
         prefs.edit().putString("playlists", encodePlaylists(list)).apply()
+        Widgets.refreshLists(context)
     }
     fun toggle(t: Track) {
         favorites = if (favorites.any { it.id == t.id }) favorites.filter { it.id != t.id } else listOf(t) + favorites
         prefs.edit().putString("favs", encode(favorites)).apply()
+        Widgets.refreshLists(context)
     }
     fun liked(t: Track) = favorites.any { it.id == t.id }
+
+    // Playlists imported before covers were fetched get them now
+    LaunchedEffect(Unit) {
+        val missing = (playlists.flatMap { it.tracks } + favorites + recent)
+            .filter { it.art.isEmpty() && it.id.startsWith("spotify:track:") }.distinctBy { it.id }
+        if (missing.isEmpty()) return@LaunchedEffect
+        val found = withContext(Dispatchers.IO) { withCovers(missing) }.associate { it.id to it.art }
+        fun fill(list: List<Track>) = list.map { if (it.art.isEmpty()) it.copy(art = found[it.id].orEmpty()) else it }
+        favorites = fill(favorites)
+        recent = fill(recent)
+        prefs.edit().putString("favs", encode(favorites)).putString("recent", encode(recent)).apply()
+        save(playlists.map { it.copy(tracks = fill(it.tracks)) })
+    }
 
     val browsing = query.isNotBlank() || tab == 0
     LaunchedEffect(browsing, genre, query, retry) {
@@ -239,7 +254,7 @@ fun Home(player: MediaController?) {
                     Row(Modifier.animateItem().fillMaxWidth().padding(vertical = 5.dp).press { open = pl.name }
                         .clip(RoundedCornerShape(24.dp)).background(Color(0x1FFFFFFF)).padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Art(pl.tracks.firstOrNull()?.art ?: "", Modifier.size(64.dp))
+                        Art(pl.cover, Modifier.size(64.dp))
                         Column(Modifier.padding(start = 14.dp)) {
                             Text(pl.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                             Text("${pl.tracks.size} songs", color = Dim, fontSize = 13.sp)
@@ -338,7 +353,7 @@ fun Home(player: MediaController?) {
             onArtist = { query = t.artist },
             onAdd = { name ->
                 val old = playlists.find { it.name == name }
-                val new = Playlist(name, ((old?.tracks ?: emptyList()) + t).distinctBy { it.id })
+                val new = Playlist(name, ((old?.tracks ?: emptyList()) + t).distinctBy { it.id }, old?.art.orEmpty())
                 save(if (old == null) playlists + new else playlists.map { if (it.name == name) new else it })
             })
     }

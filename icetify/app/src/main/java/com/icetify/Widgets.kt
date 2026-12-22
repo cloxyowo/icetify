@@ -55,47 +55,78 @@ object Widgets {
                 .setData(Uri.parse("icetify://widget/$id/$action")).putExtra("list", list),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
+    /** The last cover loaded, so button presses don't flash a placeholder. */
+    @Volatile private var cached: Pair<String, Bitmap>? = null
+
     fun refresh(context: Context) {
-        val manager = AppWidgetManager.getInstance(context)
-        val ids = manager.getAppWidgetIds(ComponentName(context, NowPlayingWidget::class.java))
-        if (ids.isEmpty()) return
         val app = context.applicationContext
+        val manager = AppWidgetManager.getInstance(app)
+        val ids = manager.getAppWidgetIds(ComponentName(app, NowPlayingWidget::class.java))
+        if (ids.isEmpty()) return
         val track = current(app)
-        fun views(art: Bitmap?) = RemoteViews(app.packageName, R.layout.widget_now).apply {
-            setTextViewText(R.id.title, track?.title ?: "Icetify")
-            setTextViewText(R.id.artist, track?.artist ?: "Tap to pick a song")
-            if (art != null) setImageViewBitmap(R.id.art, art) else setImageViewResource(R.id.art, R.drawable.ic_launcher)
-            setImageViewResource(R.id.play, if (playing) R.drawable.w_pause else R.drawable.w_play)
-            setContentDescription(R.id.play, if (playing) "Pause" else "Play")
-            setOnClickPendingIntent(R.id.root, open(app))
-            setOnClickPendingIntent(R.id.prev, if (track == null) open(app) else command(app, PREV))
-            setOnClickPendingIntent(R.id.play, if (track == null) open(app) else command(app, TOGGLE))
-            setOnClickPendingIntent(R.id.next, if (track == null) open(app) else command(app, NEXT))
+        val festive = prefs(app).getBoolean("festive", false)
+        fun show(art: Bitmap?) = ids.forEach { id ->
+            val (w, h) = size(app, manager, id, 320, 120)
+            manager.updateAppWidget(id, RemoteViews(app.packageName, R.layout.widget_now).apply {
+                setImageViewBitmap(R.id.back, WidgetArt.glass(app, w, h, art, festive))
+                setImageViewBitmap(R.id.art, WidgetArt.cover(app, 80, art))
+                setTextViewText(R.id.title, track?.title ?: "Icetify")
+                setTextViewText(R.id.artist, track?.artist?.removeSuffix(" - Topic") ?: "Tap to pick a song")
+                setImageViewResource(R.id.play, if (playing) R.drawable.w_pause_dark else R.drawable.w_play_dark)
+                setContentDescription(R.id.play, if (playing) "Pause" else "Play")
+                setOnClickPendingIntent(R.id.root, open(app))
+                setOnClickPendingIntent(R.id.prev, if (track == null) open(app) else command(app, PREV))
+                setOnClickPendingIntent(R.id.play, if (track == null) open(app) else command(app, TOGGLE))
+                setOnClickPendingIntent(R.id.next, if (track == null) open(app) else command(app, NEXT))
+            })
         }
-        manager.updateAppWidget(ids, views(null))
-        if (track != null && track.art.isNotEmpty()) withArt(app, track.art) {
-            if (current(app)?.id == track.id) manager.updateAppWidget(ids, views(it))
+        val url = track?.art.orEmpty()
+        val ready = cached?.takeIf { it.first == url }?.second
+        show(ready)
+        if (ready == null && url.isNotEmpty()) withArt(app, url) {
+            cached = url to it
+            if (current(app)?.id == track?.id) show(it)
         }
+    }
+
+    fun refreshLists(context: Context) {
+        val app = context.applicationContext
+        AppWidgetManager.getInstance(app).getAppWidgetIds(ComponentName(app, PlaylistWidget::class.java))
+            .forEach { refreshList(app, it) }
     }
 
     fun refreshList(context: Context, id: Int) {
         val app = context.applicationContext
         val manager = AppWidgetManager.getInstance(app)
         val list = prefs(app).getString("widget_$id", null) ?: return
-        val first = tracks(app, list).firstOrNull()
-        fun views(art: Bitmap?) = RemoteViews(app.packageName, R.layout.widget_list).apply {
-            setTextViewText(R.id.title, if (list == FAVORITES) "Favorites" else list)
-            if (art != null) setImageViewBitmap(R.id.art, art) else setImageViewResource(R.id.art, R.drawable.ic_launcher)
-            setOnClickPendingIntent(R.id.root, command(app, PLAY_LIST, id, list))
+        val url = if (list == FAVORITES) tracks(app, list).firstOrNull { it.art.isNotEmpty() }?.art.orEmpty()
+            else runCatching {
+                decodePlaylists(prefs(app).getString("playlists", "[]")!!).find { it.name == list }?.cover
+            }.getOrNull().orEmpty()
+        fun show(art: Bitmap?) {
+            val (w, h) = size(app, manager, id, 160, 160)
+            manager.updateAppWidget(id, RemoteViews(app.packageName, R.layout.widget_list).apply {
+                setImageViewBitmap(R.id.back, WidgetArt.poster(app, w, h, art))
+                setTextViewText(R.id.title, if (list == FAVORITES) "Favorites" else list)
+                setOnClickPendingIntent(R.id.root, command(app, PLAY_LIST, id, list))
+            })
         }
-        manager.updateAppWidget(id, views(null))
-        if (first != null && first.art.isNotEmpty()) withArt(app, first.art) { manager.updateAppWidget(id, views(it)) }
+        show(null)
+        if (url.isNotEmpty()) withArt(app, url) { show(it) }
+    }
+
+    /** Widget size in dp, held upright. */
+    private fun size(context: Context, manager: AppWidgetManager, id: Int, width: Int, height: Int): Pair<Int, Int> {
+        val options = manager.getAppWidgetOptions(id)
+        val w = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH)
+        val h = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)
+        return (if (w > 0) w.coerceAtMost(500) else width) to (if (h > 0) h.coerceAtMost(500) else height)
     }
 
     private fun withArt(context: Context, url: String, use: (Bitmap) -> Unit) {
         thread {
             runCatching {
-                val request = ImageRequest.Builder(context).data(url).size(256).allowHardware(false).build()
+                val request = ImageRequest.Builder(context).data(url).size(384).allowHardware(false).build()
                 val image = runBlocking { SingletonImageLoader.get(context).execute(request) }.image
                 if (image != null) use(image.toBitmap())
             }
@@ -105,11 +136,17 @@ object Widgets {
 
 class NowPlayingWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) = Widgets.refresh(context)
+
+    override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) =
+        Widgets.refresh(context)
 }
 
 class PlaylistWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) =
         ids.forEach { Widgets.refreshList(context, it) }
+
+    override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) =
+        Widgets.refreshList(context, id)
 
     override fun onDeleted(context: Context, ids: IntArray) {
         val edit = context.getSharedPreferences("icetify", Context.MODE_PRIVATE).edit()

@@ -1,8 +1,13 @@
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/root"
-    android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical"
-    android:gravity="center" android:padding="10dp" android:background="@drawable/widget_bg">
-    <ImageView android:id="@+id/art" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
-        android:scaleType="fitCenter" android:contentDescription="Shuffle playlist"/>
-    <TextView android:id="@+id/title" android:layout_width="wrap_content" android:layout_height="wrap_content"
-        android:maxLines="1" android:ellipsize="end" android:textColor="#FFFFFF" android:textStyle="bold" android:textSize="13sp"/>
-</LinearLayout>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/root"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+    <ImageView android:id="@+id/back" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:src="@drawable/widget_bg" android:importantForAccessibility="no"/>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="horizontal"
+        android:gravity="bottom" android:padding="12dp">
+        <TextView android:id="@+id/title" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+            android:maxLines="2" android:ellipsize="end" android:textColor="#FFFFFF" android:textStyle="bold" android:textSize="15sp"
+            android:paddingEnd="8dp"/>
+        <ImageView android:layout_width="40dp" android:layout_height="40dp" android:src="@drawable/w_shuffle_dark"
+            android:scaleType="center" android:background="@drawable/widget_circle" android:contentDescription="Shuffle"/>
+    </LinearLayout>
+</FrameLayout>
