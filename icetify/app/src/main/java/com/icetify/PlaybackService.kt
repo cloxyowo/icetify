@@ -80,6 +80,54 @@ class PlaybackService : MediaSessionService() {
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) { session?.setMediaButtonPreferences(buttons()) }
             override fun onRepeatModeChanged(repeatMode: Int) { session?.setMediaButtonPreferences(buttons()) }
         })
+        // Network calls run in order, off the main thread
+        fun remote(target: Device, work: () -> Unit) = network.execute {
+            runCatching(work).onFailure {
+                Log.e("Icetify", "Cast failed", it)
+                timer.post {
+                    if (Cast.device == target) {
+                        player.pause()
+                        Cast.select(null)
+                        Toast.makeText(this, "Couldn't play on ${target.name}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+        fun clock(ms: Long) = "<Unit>REL_TIME</Unit><Target>%d:%02d:%02d</Target>".format(ms / 3600000, ms / 60000 % 60, ms / 1000 % 60)
+        fun load() {
+            val target = Cast.device ?: return
+            val item = player.currentMediaItem ?: return
+            val id = item.mediaId
+            val query = item.requestMetadata.mediaUri?.getQueryParameter("q").orEmpty()
+            val title = item.mediaMetadata.title?.toString().orEmpty()
+            val at = player.currentPosition
+            val play = player.playWhenReady
+            remote(target) {
+                Cast.load(target, id, query, title)
+                if (play) Cast.send(target, "Play", "<Speed>1</Speed>")
+                // Some TVs can't seek until playback has started
+                if (at > 3000) { Thread.sleep(1500); runCatching { Cast.send(target, "Seek", clock(at)) } }
+            }
+        }
+        Cast.onChange = { old ->
+            if (old != null) network.execute { runCatching { Cast.send(old, "Stop") } }
+            player.volume = if (Cast.device == null) 1f else 0f
+            load()
+        }
+        player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = load()
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                val target = Cast.device ?: return
+                remote(target) {
+                    if (playWhenReady) Cast.send(target, "Play", "<Speed>1</Speed>") else Cast.send(target, "Pause")
+                }
+            }
+            override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                val target = Cast.device ?: return
+                if (reason == Player.DISCONTINUITY_REASON_SEEK && oldPosition.mediaItemIndex == newPosition.mediaItemIndex)
+                    remote(target) { Cast.send(target, "Seek", clock(newPosition.positionMs)) }
+            }
+        })
         timer.post(object : Runnable {
             override fun run() {
                 if (sleepAt != 0L && SystemClock.elapsedRealtime() >= sleepAt) { sleepAt = 0L; player.pause() }
@@ -108,11 +156,16 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE)).setMediaButtonPreferences(buttons()).build()
     }
     private val timer = Handler(Looper.getMainLooper())
+    private val network = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onDestroy() {
         timer.removeCallbacksAndMessages(null)
+        Cast.select(null)
+        Cast.onChange = null
+        Cast.close()
+        network.shutdown()
         session?.run { player.release(); release() }
         session = null
         super.onDestroy()

@@ -173,9 +173,11 @@ private fun Lines(lines: List<Line>, position: Long, style: String, onSeek: (Lon
                     if (!synced || on || browsing) 0.dp else distance.coerceAtMost(4).dp,
                     tween(400), label = "blur")
                 val end = lines.getOrNull(i + 1)?.time ?: (line.time + 5000)
+                val fade = if (style == "Typewriter" && synced && i == active + 1 && line.text.isNotEmpty())
+                    ((line.time - position - 150) / 600f).coerceIn(0f, 1f) else 1f
                 Box(Modifier.fillMaxWidth()
                     .graphicsLayer {
-                        scaleX = scale; scaleY = scale; this.alpha = alpha
+                        scaleX = scale; scaleY = scale; this.alpha = alpha * fade
                         transformOrigin = TransformOrigin(0f, 0.5f)
                     }
                     .blur(blur, BlurredEdgeTreatment.Unbounded)

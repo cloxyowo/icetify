@@ -9,8 +9,8 @@ android {
         applicationId = "com.icetify"
         minSdk = 29
         targetSdk = 37
-        versionCode = 8
-        versionName = "0.8"
+        versionCode = 9
+        versionName = "0.9"
     }
     buildFeatures { compose = true }
     compileOptions {

@@ -72,6 +72,8 @@ fun NowPlaying(track: Track, player: MediaController, version: Int, liked: Boole
     val scope = rememberCoroutineScope()
     val backdrop = rememberBackdrop()
     var lyrics by remember { mutableStateOf(false) }
+    var casting by remember { mutableStateOf(false) }
+    if (casting) CastDialog { casting = false }
 
     Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
         Aurora(track.art, Modifier.source(backdrop))
@@ -154,6 +156,8 @@ fun NowPlaying(track: Track, player: MediaController, version: Int, liked: Boole
                     }
                     Row(Modifier.fillMaxWidth().padding(8.dp, 24.dp, 8.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("Queue", Modifier.weight(1f), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Pill(Cast.device?.name?.take(12) ?: "Cast", Cast.device != null) { casting = true }
+                        Spacer(Modifier.width(8.dp))
                         // position ticks, so the minutes left stay fresh
                         val left = position.let { if (sleepAt == 0L) 0L else (sleepAt - android.os.SystemClock.elapsedRealtime() + 59_999) / 60_000 }
                         Pill(if (left > 0) "Sleep in $left min" else "Sleep timer", left > 0) {

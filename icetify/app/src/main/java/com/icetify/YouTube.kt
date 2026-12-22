@@ -77,5 +77,18 @@ object YouTube {
         return url
     }
 
-    fun forget(id: String) { cache.remove(id) }
+    private val castCache = ConcurrentHashMap<String, Pair<String, Long>>()
+
+    /** TVs often can't play WebM, so casting asks for M4A. Blocking. */
+    fun castUrl(id: String, fallbackQuery: String): String {
+        castCache[id]?.let { (url, at) -> if (System.currentTimeMillis() - at < 3_600_000) return url }
+        val video = if (videoId.matches(id)) id else search(fallbackQuery).first().id
+        val url = StreamInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/watch?v=$video").audioStreams
+            .filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.format?.mimeType == "audio/mp4" }
+            .maxBy { it.averageBitrate }.content
+        castCache[id] = url to System.currentTimeMillis()
+        return url
+    }
+
+    fun forget(id: String) { cache.remove(id); castCache.remove(id) }
 }
