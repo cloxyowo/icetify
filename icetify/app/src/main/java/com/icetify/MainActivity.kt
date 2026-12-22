@@ -40,7 +40,7 @@ fun Root() {
     DisposableEffect(Unit) {
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
         val future = MediaController.Builder(context, token).buildAsync()
-        future.addListener({ if (!future.isCancelled) player = future.get() }, context.mainExecutor)
+        future.addListener({ runCatching { player = future.get() }.onFailure { android.util.Log.e("Icetify", "Player connection failed", it) } }, context.mainExecutor)
         onDispose { MediaController.releaseFuture(future) }
     }
     Home(player)

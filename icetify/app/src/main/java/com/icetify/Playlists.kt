@@ -6,6 +6,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import org.json.JSONArray
 import org.json.JSONObject
@@ -28,22 +29,21 @@ fun SongMenu(
     onQueue: () -> Unit, onArtist: () -> Unit, onAdd: (String) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onClose,
-        confirmButton = { TextButton(onClose) { Text("Close") } },
-        title = { Text(track.title, maxLines = 1) },
-        text = {
-            Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
-                TextButton({ onPlayNext(); onClose() }) { Text("Play next") }
-                TextButton({ onQueue(); onClose() }) { Text("Add to queue") }
-                TextButton({ onArtist(); onClose() }) { Text("More from ${track.artist}") }
-                HorizontalDivider()
-                playlists.forEach { p ->
-                    TextButton({ onAdd(p.name); onClose() }) { Text("Add to ${p.name}") }
-                }
-                OutlinedTextField(name, { name = it }, singleLine = true, label = { Text("New playlist") })
-                TextButton({ onAdd(name.trim()); onClose() }, enabled = name.isNotBlank()) { Text("Create and add") }
-            }
+    @OptIn(ExperimentalMaterial3Api::class)
+    ModalBottomSheet(onDismissRequest = onClose, containerColor = Color(0xF2141A2C)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+            TrackRow(track, {}) {}
+            @Composable
+            fun action(label: String, run: () -> Unit) =
+                TextButton({ run(); onClose() }, Modifier.fillMaxWidth()) { Text(label, Modifier.fillMaxWidth()) }
+            action("Play next", onPlayNext)
+            action("Add to queue", onQueue)
+            action("More from ${track.artist}", onArtist)
+            HorizontalDivider()
+            playlists.forEach { p -> action("Add to ${p.name}") { onAdd(p.name) } }
+            OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true,
+                label = { Text("New playlist") })
+            TextButton({ onAdd(name.trim()); onClose() }, enabled = name.isNotBlank()) { Text("Create and add") }
         }
-    )
+    }
 }

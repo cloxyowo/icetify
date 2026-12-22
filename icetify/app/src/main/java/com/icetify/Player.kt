@@ -1,133 +1,160 @@
 package com.icetify
 
-import android.os.SystemClock
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
-import coil3.compose.AsyncImage
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private fun time(ms: Float) = "%d:%02d".format((ms / 60000).toInt(), (ms / 1000).toInt() % 60)
 
 @Composable
-fun SeekBar(fraction: Float, onDrag: (Float) -> Unit, onDone: (Float) -> Unit) {
+fun SeekBar(fraction: Float, active: Boolean, onDrag: (Float) -> Unit, onDone: (Float) -> Unit) {
     val drag by rememberUpdatedState(onDrag)
     val done by rememberUpdatedState(onDone)
-    BoxWithConstraints(Modifier.fillMaxWidth().height(32.dp)
+    val height by animateDpAsState(if (active) 14.dp else 7.dp, spring(0.5f), label = "seek")
+    Box(Modifier.fillMaxWidth().height(32.dp)
         .pointerInput(Unit) { detectTapGestures { done((it.x / size.width).coerceIn(0f, 1f)) } }
         .pointerInput(Unit) {
             var x = 0f
+            fun value() = (x / size.width).coerceIn(0f, 1f)
             detectHorizontalDragGestures(
-                onDragStart = { x = it.x },
-                onDragEnd = { done((x / size.width).coerceIn(0f, 1f)) },
-                onDragCancel = { done((x / size.width).coerceIn(0f, 1f)) }
-            ) { change, amount ->
-                change.consume()
-                x += amount
-                drag((x / size.width).coerceIn(0f, 1f))
-            }
-        }, contentAlignment = Alignment.CenterStart) {
-        Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(Color(0x40FFFFFF)))
-        Box(Modifier.fillMaxWidth(fraction).height(6.dp).clip(CircleShape).background(Color(0xFF9BD8FF)))
-        Box(Modifier.offset(x = (maxWidth - 14.dp) * fraction).size(14.dp).clip(CircleShape).background(Color.White))
+                onDragStart = { x = it.x; drag(value()) },
+                onDragEnd = { done(value()) },
+                onDragCancel = { done(value()) }
+            ) { change, amount -> change.consume(); x += amount; drag(value()) }
+        }, Alignment.CenterStart) {
+        Box(Modifier.fillMaxWidth().height(height).clip(CircleShape).background(Color(0x40FFFFFF))) {
+            Box(Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).fillMaxHeight().background(Color.White))
+        }
     }
 }
 
 @Composable
-fun NowPlaying(track: Track, player: MediaController, tick: Int, heart: String, onHeart: () -> Unit, onClose: () -> Unit) {
-    // Own clock, so the time keeps moving no matter what else redraws
-    var now by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(Unit) { while (true) { now = SystemClock.elapsedRealtime(); delay(200) } }
+fun NowPlaying(track: Track, player: MediaController, version: Int, liked: Boolean,
+               onHeart: () -> Unit, onClose: () -> Unit) {
+    val position by produceState(player.currentPosition, player) {
+        while (true) { value = player.currentPosition; delay(200) }
+    }
     var drag by remember(track.id) { mutableStateOf<Float?>(null) }
-    val appear = remember { Animatable(1f) }
-    LaunchedEffect(Unit) { appear.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+    val playing = remember(version) { player.isPlaying }
+    val buffering = remember(version) { player.playbackState == Player.STATE_BUFFERING }
+    val shuffle = remember(version) { player.shuffleModeEnabled }
+    val repeat = remember(version) { player.repeatMode }
+    val index = remember(version) { player.currentMediaItemIndex }
+    val queue = remember(version) { List(player.mediaItemCount) { player.getMediaItemAt(it).toTrack() } }
+    val duration = player.duration.coerceAtLeast(1L).toFloat()
+    val shownAt = drag?.let { it * duration } ?: position.toFloat().coerceIn(0f, duration)
+    val scale by animateFloatAsState(if (playing) 1f else 0.84f, spring(0.55f, Spring.StiffnessLow), label = "art")
+    val swipe = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val backdrop = rememberBackdrop()
 
-    Box(Modifier.fillMaxSize().graphicsLayer { translationY = appear.value * size.height }.background(Backdrop)) {
-        Crossfade(track.art, animationSpec = tween(600), label = "bg") {
-            AsyncImage(it, null, Modifier.fillMaxSize().blur(70.dp).alpha(0.4f), contentScale = ContentScale.Crop)
-        }
-        LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 24.dp),
+    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
+        Aurora(track.art, Modifier.source(backdrop))
+        LazyColumn(Modifier.fillMaxSize().safeDrawingPadding(),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             item {
-                val tickNow = now
-                val playing = tickNow >= 0 && player.isPlaying
-                val duration = player.duration.coerceAtLeast(1L).toFloat()
-                val position = drag?.let { it * duration } ?: player.currentPosition.toFloat().coerceIn(0f, duration)
-                val buffering = player.playbackState == Player.STATE_BUFFERING
-                val scale by animateFloatAsState(if (playing) 1f else 0.86f,
-                    spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessLow), label = "art")
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    TextButton(onClose) { Text("⌄", fontSize = 30.sp) }
-                    Crossfade(track.art, animationSpec = tween(500), label = "art") {
-                        Art(it, Modifier.fillMaxWidth().aspectRatio(1f).graphicsLayer { scaleX = scale; scaleY = scale })
-                    }
-                    Row(Modifier.fillMaxWidth().padding(top = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(track.title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold,
-                                maxLines = 1, modifier = Modifier.basicMarquee())
-                            Text(track.artist, color = Color.LightGray, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        TextButton(onHeart) { Text(heart, fontSize = 30.sp) }
-                    }
-                    SeekBar(position / duration, { drag = it }, { player.seekTo((it * duration).toLong()); drag = null })
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(time(position), color = Color.Gray, fontSize = 13.sp)
-                        Text(time(duration), color = Color.Gray, fontSize = 13.sp)
-                    }
-                    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceEvenly) {
-                        TextButton({ player.seekToPrevious() }) { Text("⏮\uFE0E", fontSize = 32.sp, color = Color.White) }
-                        Box(Modifier.size(76.dp).clip(CircleShape).background(Color.White).clickable {
-                            if (player.isPlaying) player.pause() else { player.prepare(); player.play() }
-                        }, contentAlignment = Alignment.Center) {
-                            if (buffering) CircularProgressIndicator(color = Color.Black)
-                            else Text(if (playing) "⏸\uFE0E" else "▶\uFE0E", fontSize = 32.sp, color = Color.Black)
-                        }
-                        TextButton({ player.seekToNext() }) { Text("⏭\uFE0E", fontSize = 32.sp, color = Color.White) }
-                    }
-                    Row(Modifier.fillMaxWidth().glass().padding(4.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        TextButton({ player.shuffleModeEnabled = !player.shuffleModeEnabled }) {
-                            Text(if (player.shuffleModeEnabled) "Shuffle ✓" else "Shuffle")
-                        }
-                        TextButton({ player.repeatMode = (player.repeatMode + 1) % 3 }) {
-                            Text(when (player.repeatMode) {
-                                Player.REPEAT_MODE_ONE -> "Repeat one"
-                                Player.REPEAT_MODE_ALL -> "Repeat all"
-                                else -> "Repeat off"
-                            })
+                    // Pull down on the handle to close
+                    Box(Modifier.fillMaxWidth().height(48.dp).pointerInput(Unit) {
+                        var pulled = 0f
+                        detectVerticalDragGestures(onDragStart = { pulled = 0f },
+                            onDragEnd = { if (pulled > 80.dp.toPx()) onClose() }) { c, dy -> c.consume(); pulled += dy }
+                    }, Alignment.Center) { IconTap(Icons.Down, "Close player", size = 30.dp, onClick = onClose) }
+
+                    // Swipe the artwork to skip
+                    Box(Modifier.fillMaxWidth().aspectRatio(1f).pointerInput(Unit) {
+                        fun settle() { scope.launch { swipe.animateTo(0f, spring(0.65f)) } }
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                if (swipe.value < -size.width / 4) player.seekToNext()
+                                else if (swipe.value > size.width / 4) player.seekToPreviousMediaItem()
+                                settle()
+                            },
+                            onDragCancel = { settle() }
+                        ) { c, dx -> c.consume(); scope.launch { swipe.snapTo(swipe.value + dx) } }
+                    }.graphicsLayer {
+                        scaleX = scale; scaleY = scale
+                        translationX = swipe.value; rotationZ = swipe.value / 80f
+                    }) {
+                        AnimatedContent(track.art, transitionSpec = {
+                            (fadeIn(tween(350)) + scaleIn(initialScale = 0.9f)) togetherWith fadeOut(tween(250))
+                        }, label = "cover") {
+                            Art(it, Modifier.fillMaxSize().shadow(30.dp, androidx.compose.foundation.shape.RoundedCornerShape(32.dp)), 32)
                         }
                     }
-                    Text("Queue", color = Color.White, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(top = 22.dp))
+
+                    Column(Modifier.padding(top = 20.dp).fillMaxWidth().glass(backdrop, 34.dp).padding(18.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(track.title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+                                    maxLines = 1, modifier = Modifier.basicMarquee())
+                                Text(track.artist, color = Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Heart(liked, 30.dp, onHeart)
+                        }
+                        SeekBar(shownAt / duration, drag != null, { drag = it },
+                            { player.seekTo((it * duration).toLong()); drag = null })
+                        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                            Text(time(shownAt), color = Dim, fontSize = 12.sp)
+                            Text(time(duration), color = Dim, fontSize = 12.sp)
+                        }
+                        Row(Modifier.fillMaxWidth().padding(top = 8.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                            IconTap(Icons.Shuffle, if (shuffle) "Shuffle on" else "Shuffle off",
+                                if (shuffle) Ice else Dim) { player.shuffleModeEnabled = !shuffle }
+                            IconTap(Icons.Prev, "Previous song", size = 38.dp) { player.seekToPrevious() }
+                            Box(Modifier.size(76.dp).press {
+                                if (player.isPlaying) player.pause() else { player.prepare(); player.play() }
+                            }.clip(CircleShape).background(Color.White), Alignment.Center) {
+                                if (buffering) CircularProgressIndicator(color = Ink)
+                                else AnimatedContent(playing, transitionSpec = {
+                                    scaleIn(spring(0.5f)) + fadeIn() togetherWith scaleOut() + fadeOut()
+                                }, label = "playpause") {
+                                    Icon(if (it) Icons.Pause else Icons.Play, if (it) "Pause" else "Play",
+                                        Modifier.size(40.dp), Ink)
+                                }
+                            }
+                            IconTap(Icons.Next, "Next song", size = 38.dp) { player.seekToNext() }
+                            Box(contentAlignment = Alignment.BottomCenter) {
+                                IconTap(Icons.Repeat, "Repeat", if (repeat == Player.REPEAT_MODE_OFF) Dim else Ice) {
+                                    player.repeatMode = (repeat + 1) % 3
+                                }
+                                if (repeat == Player.REPEAT_MODE_ONE) Text("1", color = Ice, fontSize = 10.sp)
+                            }
+                        }
+                    }
+                    Text("Queue", Modifier.fillMaxWidth().padding(8.dp, 24.dp, 8.dp, 8.dp), color = Color.White,
+                        fontWeight = FontWeight.Bold, fontSize = 18.sp)
                 }
             }
-            items(player.mediaItemCount) { i ->
-                if (i < player.mediaItemCount) {
-                    TrackRow(player.getMediaItemAt(i).toTrack(), { player.seekTo(i, 0L); player.prepare(); player.play() }) {
-                        TextButton({ player.removeMediaItem(i) }) { Text("✕") }
-                    }
+            itemsIndexed(queue) { i, t ->
+                TrackRow(t, { player.seekTo(i, 0L); player.prepare(); player.play() },
+                    Modifier.animateItem(), i == index, i == index && playing) {
+                    IconTap(Icons.Close, "Remove from queue", Dim, 18.dp) { player.removeMediaItem(i) }
                 }
             }
         }

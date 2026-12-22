@@ -1,0 +1,81 @@
+package com.icetify
+
+import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.downloader.Downloader
+import org.schabi.newpipe.extractor.downloader.Request
+import org.schabi.newpipe.extractor.downloader.Response
+import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
+import org.schabi.newpipe.extractor.stream.DeliveryMethod
+import org.schabi.newpipe.extractor.stream.StreamInfo
+import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+
+private const val AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
+
+private object Http : Downloader() {
+    override fun execute(request: Request): Response {
+        val c = URL(request.url()).openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = 15000
+            c.readTimeout = 15000
+            c.requestMethod = request.httpMethod()
+            c.setRequestProperty("User-Agent", AGENT)
+            request.headers().forEach { (name, values) ->
+                c.setRequestProperty(name, null)
+                values.forEach { c.addRequestProperty(name, it) }
+            }
+            request.dataToSend()?.let { data ->
+                c.doOutput = true
+                c.outputStream.use { it.write(data) }
+            }
+            val code = c.responseCode
+            if (code == 429) throw ReCaptchaException("YouTube rate limit", request.url())
+            val body = (if (code >= 400) c.errorStream else c.inputStream)?.bufferedReader()?.use { it.readText() }
+            val headers = c.headerFields.filterKeys { it != null }
+            return Response(code, c.responseMessage, headers, body, c.url.toString())
+        } finally {
+            c.disconnect()
+        }
+    }
+}
+
+object YouTube {
+    private val cache = ConcurrentHashMap<String, Pair<String, Long>>()
+    private val videoId = Regex("[A-Za-z0-9_-]{11}")
+
+    init { NewPipe.init(Http) }
+
+    /** Searches the Songs section of YouTube Music. Blocking. */
+    fun search(query: String): List<Track> {
+        val search = ServiceList.YouTube.getSearchExtractor(
+            query, listOf(YoutubeSearchQueryHandlerFactory.MUSIC_SONGS), "")
+        search.fetchPage()
+        return search.initialPage.items.filterIsInstance<StreamInfoItem>().map { item ->
+            val art = item.thumbnails.maxByOrNull { it.height }?.url.orEmpty()
+                .replace(Regex("=w\\d+-h\\d+"), "=w544-h544")
+            Track(item.url.substringAfter("v=").substringBefore("&"), item.name,
+                item.uploaderName.orEmpty(), art)
+        }.distinctBy { it.id }
+    }
+
+    /** Audio stream URL for a track. Blocking. */
+    fun streamUrl(id: String, fallbackQuery: String): String {
+        cache[id]?.let { (url, at) -> if (System.currentTimeMillis() - at < 3_600_000) return url }
+        // Songs saved by the old provider have other ids: find them by name
+        val video = if (videoId.matches(id)) id else search(fallbackQuery).first().id
+        val info = StreamInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/watch?v=$video")
+        val audio = info.audioStreams
+            .filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
+            .maxByOrNull { it.averageBitrate }?.content
+        val url = audio ?: info.videoStreams
+            .first { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }.content
+        cache[id] = url to System.currentTimeMillis()
+        return url
+    }
+
+    fun forget(id: String) { cache.remove(id) }
+}
