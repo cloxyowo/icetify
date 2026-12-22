@@ -52,9 +52,9 @@ fun SeekBar(fraction: Float, active: Boolean, onDrag: (Float) -> Unit, onDone: (
     }
 }
 
+/** Seek bar and transport buttons, shared by the player and the lyrics screen. */
 @Composable
-fun NowPlaying(track: Track, player: MediaController, version: Int, liked: Boolean,
-               onHeart: () -> Unit, onClose: () -> Unit) {
+fun PlayerControls(player: MediaController, track: Track, version: Int, compact: Boolean = false) {
     val position by produceState(player.currentPosition, player) {
         while (true) { value = player.currentPosition; delay(200) }
     }
@@ -63,10 +63,53 @@ fun NowPlaying(track: Track, player: MediaController, version: Int, liked: Boole
     val buffering = remember(version) { player.playbackState == Player.STATE_BUFFERING }
     val shuffle = remember(version) { player.shuffleModeEnabled }
     val repeat = remember(version) { player.repeatMode }
-    val index = remember(version) { player.currentMediaItemIndex }
-    val queue = remember(version) { List(player.mediaItemCount) { player.getMediaItemAt(it).toTrack() } }
     val duration = player.duration.coerceAtLeast(1L).toFloat()
     val shownAt = drag?.let { it * duration } ?: position.toFloat().coerceIn(0f, duration)
+    val main = if (compact) 64.dp else 76.dp
+    val skip = if (compact) 34.dp else 38.dp
+
+    Column {
+        SeekBar(shownAt / duration, drag != null, { drag = it },
+            { player.seekTo((it * duration).toLong()); drag = null })
+        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+            Text(time(shownAt), color = Dim, fontSize = 12.sp)
+            Text(time(duration), color = Dim, fontSize = 12.sp)
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+            IconTap(Icons.Shuffle, if (shuffle) "Shuffle on" else "Shuffle off",
+                if (shuffle) Ice else Dim) { player.shuffleModeEnabled = !shuffle }
+            IconTap(Icons.Prev, "Previous song", size = skip) { player.seekToPrevious() }
+            Box(Modifier.size(main).press {
+                if (player.isPlaying) player.pause() else { player.prepare(); player.play() }
+            }.clip(CircleShape).background(Color.White), Alignment.Center) {
+                if (buffering) CircularProgressIndicator(color = Ink)
+                else AnimatedContent(playing, transitionSpec = {
+                    scaleIn(spring(0.5f)) + fadeIn() togetherWith scaleOut() + fadeOut()
+                }, label = "playpause") {
+                    Icon(if (it) Icons.Pause else Icons.Play, if (it) "Pause" else "Play",
+                        Modifier.size(main / 2), Ink)
+                }
+            }
+            IconTap(Icons.Next, "Next song", size = skip) { player.seekToNext() }
+            Box(contentAlignment = Alignment.BottomCenter) {
+                IconTap(Icons.Repeat, "Repeat", if (repeat == Player.REPEAT_MODE_OFF) Dim else Ice) {
+                    player.repeatMode = (repeat + 1) % 3
+                }
+                if (repeat == Player.REPEAT_MODE_ONE) Text("1", color = Ice, fontSize = 10.sp)
+            }
+        }
+    }
+}
+
+@Composable
+fun NowPlaying(track: Track, player: MediaController, version: Int, liked: Boolean,
+               onHeart: () -> Unit, onClose: () -> Unit) {
+    val position by produceState(player.currentPosition, player) {
+        while (true) { value = player.currentPosition; delay(200) }
+    }
+    val playing = remember(version) { player.isPlaying }
+    val index = remember(version) { player.currentMediaItemIndex }
+    val queue = remember(version) { List(player.mediaItemCount) { player.getMediaItemAt(it).toTrack() } }
     val scale by animateFloatAsState(if (playing) 1f else 0.84f, spring(0.55f, Spring.StiffnessLow), label = "art")
     val swipe = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
@@ -74,6 +117,8 @@ fun NowPlaying(track: Track, player: MediaController, version: Int, liked: Boole
     var lyrics by remember { mutableStateOf(false) }
     var casting by remember { mutableStateOf(false) }
     if (casting) CastDialog { casting = false }
+    var discord by remember { mutableStateOf(false) }
+    if (discord) DiscordDialog { discord = false }
 
     Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
         Aurora(track.art, Modifier.source(backdrop))
@@ -116,7 +161,7 @@ fun NowPlaying(track: Track, player: MediaController, version: Int, liked: Boole
                             Column(Modifier.weight(1f)) {
                                 Text(track.title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold,
                                     maxLines = 1, modifier = Modifier.basicMarquee())
-                                Text(track.artist, color = Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Artist(track, 16.sp)
                             }
                             Box(Modifier.padding(horizontal = 8.dp).press { lyrics = true }.clip(CircleShape)
                                 .background(Color(0x30FFFFFF)).padding(horizontal = 14.dp, vertical = 8.dp)) {
@@ -124,35 +169,7 @@ fun NowPlaying(track: Track, player: MediaController, version: Int, liked: Boole
                             }
                             Heart(liked, 30.dp, onHeart)
                         }
-                        SeekBar(shownAt / duration, drag != null, { drag = it },
-                            { player.seekTo((it * duration).toLong()); drag = null })
-                        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                            Text(time(shownAt), color = Dim, fontSize = 12.sp)
-                            Text(time(duration), color = Dim, fontSize = 12.sp)
-                        }
-                        Row(Modifier.fillMaxWidth().padding(top = 8.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                            IconTap(Icons.Shuffle, if (shuffle) "Shuffle on" else "Shuffle off",
-                                if (shuffle) Ice else Dim) { player.shuffleModeEnabled = !shuffle }
-                            IconTap(Icons.Prev, "Previous song", size = 38.dp) { player.seekToPrevious() }
-                            Box(Modifier.size(76.dp).press {
-                                if (player.isPlaying) player.pause() else { player.prepare(); player.play() }
-                            }.clip(CircleShape).background(Color.White), Alignment.Center) {
-                                if (buffering) CircularProgressIndicator(color = Ink)
-                                else AnimatedContent(playing, transitionSpec = {
-                                    scaleIn(spring(0.5f)) + fadeIn() togetherWith scaleOut() + fadeOut()
-                                }, label = "playpause") {
-                                    Icon(if (it) Icons.Pause else Icons.Play, if (it) "Pause" else "Play",
-                                        Modifier.size(40.dp), Ink)
-                                }
-                            }
-                            IconTap(Icons.Next, "Next song", size = 38.dp) { player.seekToNext() }
-                            Box(contentAlignment = Alignment.BottomCenter) {
-                                IconTap(Icons.Repeat, "Repeat", if (repeat == Player.REPEAT_MODE_OFF) Dim else Ice) {
-                                    player.repeatMode = (repeat + 1) % 3
-                                }
-                                if (repeat == Player.REPEAT_MODE_ONE) Text("1", color = Ice, fontSize = 10.sp)
-                            }
-                        }
+                        PlayerControls(player, track, version)
                     }
                     Row(Modifier.fillMaxWidth().padding(8.dp, 24.dp, 8.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("Queue", Modifier.weight(1f), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
@@ -167,6 +184,11 @@ fun NowPlaying(track: Track, player: MediaController, version: Int, liked: Boole
                     }
                 }
             }
+            item {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(bottom = 8.dp)) {
+                    Pill("Discord status") { discord = true }
+                }
+            }
             itemsIndexed(queue) { i, t ->
                 TrackRow(t, { player.seekTo(i, 0L); player.prepare(); player.play() },
                     Modifier.animateItem(), i == index, i == index && playing) {
@@ -176,7 +198,7 @@ fun NowPlaying(track: Track, player: MediaController, version: Int, liked: Boole
         }
         AnimatedVisibility(lyrics, enter = slideInVertically(spring(0.85f, 300f)) { it } + fadeIn(),
             exit = slideOutVertically(tween(280)) { it } + fadeOut()) {
-            LyricsScreen(track, player, playing) { lyrics = false }
+            LyricsScreen(track, player, version, liked, onHeart) { lyrics = false }
         }
     }
 }

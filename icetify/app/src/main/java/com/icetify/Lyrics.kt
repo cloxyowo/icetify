@@ -74,7 +74,8 @@ private fun findLyrics(track: Track, seconds: Long): List<Line> {
 }
 
 @Composable
-fun LyricsScreen(track: Track, player: MediaController, playing: Boolean, onClose: () -> Unit) {
+fun LyricsScreen(track: Track, player: MediaController, version: Int, liked: Boolean,
+                 onHeart: () -> Unit, onClose: () -> Unit) {
     var retry by remember { mutableIntStateOf(0) }
     // null = loading
     val result by produceState<Result<List<Line>>?>(null, track.id, retry) {
@@ -102,8 +103,9 @@ fun LyricsScreen(track: Track, player: MediaController, playing: Boolean, onClos
                 Art(track.art, Modifier.size(52.dp))
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     Text(track.title, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1)
-                    Text(track.artist, color = Dim, fontSize = 13.sp, maxLines = 1)
+                    Artist(track)
                 }
+                Heart(liked, 26.dp, onHeart)
                 IconTap(Icons.Down, "Close lyrics", size = 30.dp, onClick = onClose)
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
@@ -124,13 +126,7 @@ fun LyricsScreen(track: Track, player: MediaController, playing: Boolean, onClos
                     else -> key(track.id) { Lines(lines, position + offset, style) { player.seekTo((it - offset).coerceAtLeast(0)) } }
                 }
             }
-            Box(Modifier.fillMaxWidth().padding(12.dp), Alignment.Center) {
-                Box(Modifier.size(64.dp).press { if (player.isPlaying) player.pause() else player.play() }
-                    .clip(CircleShape).background(Color.White), Alignment.Center) {
-                    androidx.compose.material3.Icon(if (playing) Icons.Pause else Icons.Play,
-                        if (playing) "Pause" else "Play", Modifier.size(34.dp), Ink)
-                }
-            }
+            Box(Modifier.padding(bottom = 12.dp)) { PlayerControls(player, track, version, compact = true) }
         }
     }
 }

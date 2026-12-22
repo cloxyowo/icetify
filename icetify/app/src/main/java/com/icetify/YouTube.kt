@@ -1,5 +1,7 @@
 package com.icetify
 
+import org.json.JSONArray
+import org.json.JSONObject
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.downloader.Downloader
@@ -13,6 +15,7 @@ import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.FutureTask
 
 private const val AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
 
@@ -50,23 +53,58 @@ object YouTube {
     init { NewPipe.init(Http) }
 
     /** Searches the Songs section of YouTube Music. Blocking. */
-    fun search(query: String): List<Track> {
+    fun search(query: String, badges: Boolean = true): List<Track> {
+        // NewPipe doesn't report the explicit badge, so read it from YouTube Music alongside the search
+        val explicit = FutureTask { if (badges) runCatching { explicitIds(query) }.getOrDefault(emptySet()) else emptySet() }
+        Thread(explicit).start()
         val search = ServiceList.YouTube.getSearchExtractor(
             query, listOf(YoutubeSearchQueryHandlerFactory.MUSIC_SONGS), "")
         search.fetchPage()
+        val marked = explicit.get()
         return search.initialPage.items.filterIsInstance<StreamInfoItem>().map { item ->
             val art = item.thumbnails.maxByOrNull { it.height }?.url.orEmpty()
                 .replace(Regex("=w\\d+-h\\d+"), "=w544-h544")
-            Track(item.url.substringAfter("v=").substringBefore("&"), item.name,
-                item.uploaderName.orEmpty(), art)
+            val id = item.url.substringAfter("v=").substringBefore("&")
+            Track(id, item.name, item.uploaderName.orEmpty(), art, id in marked)
         }.distinctBy { it.id }
+    }
+
+    /** Video ids that YouTube Music marks as explicit. Blocking. */
+    private fun explicitIds(query: String): Set<String> {
+        val c = URL("https://music.youtube.com/youtubei/v1/search?prettyPrint=false").openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = 5000
+            c.readTimeout = 5000
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            c.setRequestProperty("Origin", "https://music.youtube.com")
+            c.setRequestProperty("User-Agent", AGENT)
+            val client = JSONObject().put("clientName", "WEB_REMIX").put("clientVersion", "1.20260101.01.00").put("hl", "en")
+            val body = JSONObject().put("context", JSONObject().put("client", client))
+                .put("query", query).put("params", "EgWKAQIIAWoMEA4QChADEAQQCRAF") // Songs only
+            c.outputStream.use { it.write(body.toString().toByteArray()) }
+            val ids = mutableSetOf<String>()
+            fun walk(node: Any?) {
+                if (node is JSONObject) {
+                    val row = node.optJSONObject("musicResponsiveListItemRenderer")
+                    if (row != null) {
+                        val id = row.optJSONObject("playlistItemData")?.optString("videoId").orEmpty()
+                        if (id.isNotEmpty() && "MUSIC_EXPLICIT_BADGE" in row.toString()) ids.add(id)
+                    } else node.keys().forEach { walk(node.opt(it)) }
+                } else if (node is JSONArray) (0 until node.length()).forEach { walk(node.opt(it)) }
+            }
+            walk(JSONObject(c.inputStream.bufferedReader().use { it.readText() }))
+            return ids
+        } finally {
+            c.disconnect()
+        }
     }
 
     /** Audio stream URL for a track. Blocking. */
     fun streamUrl(id: String, fallbackQuery: String): String {
         cache[id]?.let { (url, at) -> if (System.currentTimeMillis() - at < 3_600_000) return url }
         // Songs saved by the old provider have other ids: find them by name
-        val video = if (videoId.matches(id)) id else search(fallbackQuery).first().id
+        val video = if (videoId.matches(id)) id else search(fallbackQuery, false).first().id
         val info = StreamInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/watch?v=$video")
         val audio = info.audioStreams
             .filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
@@ -82,7 +120,7 @@ object YouTube {
     /** TVs often can't play WebM, so casting asks for M4A. Blocking. */
     fun castUrl(id: String, fallbackQuery: String): String {
         castCache[id]?.let { (url, at) -> if (System.currentTimeMillis() - at < 3_600_000) return url }
-        val video = if (videoId.matches(id)) id else search(fallbackQuery).first().id
+        val video = if (videoId.matches(id)) id else search(fallbackQuery, false).first().id
         val url = StreamInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/watch?v=$video").audioStreams
             .filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.format?.mimeType == "audio/mp4" }
             .maxBy { it.averageBitrate }.content

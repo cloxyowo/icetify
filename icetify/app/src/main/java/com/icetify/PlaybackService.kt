@@ -154,6 +154,7 @@ class PlaybackService : MediaSessionService() {
                     } else remote(target) { Cast.send(target, "Seek", clock(newPosition.positionMs)) }
             }
         })
+        Discord.attach(this, player)
         timer.post(object : Runnable {
             override fun run() {
                 if (sleepAt != 0L && SystemClock.elapsedRealtime() >= sleepAt) { sleepAt = 0L; player.pause() }
@@ -187,6 +188,7 @@ class PlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onDestroy() {
+        Discord.detach()
         timer.removeCallbacksAndMessages(null)
         Cast.select(null)
         Cast.onChange = null

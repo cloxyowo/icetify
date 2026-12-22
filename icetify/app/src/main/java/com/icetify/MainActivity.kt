@@ -21,6 +21,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        Discord.init(this)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF9BD8FF), secondary = Color(0xFFB39CFF))) {
                 Root()

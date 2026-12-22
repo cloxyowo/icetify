@@ -28,6 +28,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,6 +48,18 @@ fun Art(url: String, modifier: Modifier, corner: Int = 16) {
     Box(modifier.clip(RoundedCornerShape(corner.dp))
         .background(Brush.linearGradient(listOf(Color(0xFF4FA8E8), Color(0xFF7B5CE0))))) {
         AsyncImage(url.ifEmpty { null }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+    }
+}
+
+/** Artist name, led by an "E" tag for explicit songs. */
+@Composable
+fun Artist(track: Track, size: TextUnit = 13.sp) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (track.explicit) Box(Modifier.padding(end = 6.dp).size(15.dp).clip(RoundedCornerShape(3.dp))
+            .background(Color(0xFFB3B8C4)).clearAndSetSemantics { contentDescription = "Explicit" }, Alignment.Center) {
+            Text("E", color = Ink, fontSize = 10.sp, lineHeight = 10.sp, fontWeight = FontWeight.Bold)
+        }
+        Text(track.artist, color = Dim, maxLines = 1, fontSize = size, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -78,7 +93,7 @@ fun TrackRow(track: Track, onClick: () -> Unit, modifier: Modifier = Modifier, a
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Text(track.title, color = if (active) Ice else Color.White, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-            Text(track.artist, color = Dim, maxLines = 1, fontSize = 13.sp, overflow = TextOverflow.Ellipsis)
+            Artist(track)
         }
         actions()
     }

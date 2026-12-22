@@ -2,6 +2,9 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+// Discord's SDK is not redistributable, so presence is built only when you add its AAR here
+val discordSdk = file("libs/discord_partner_sdk.aar").exists()
+
 android {
     namespace = "com.icetify"
     compileSdk = 37
@@ -9,10 +12,12 @@ android {
         applicationId = "com.icetify"
         minSdk = 29
         targetSdk = 37
-        versionCode = 10
-        versionName = "0.10"
+        versionCode = 11
+        versionName = "0.11"
+        if (discordSdk) externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_shared" } }
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; prefab = discordSdk }
+    if (discordSdk) externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }
     compileOptions {
         isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
@@ -20,6 +25,10 @@ android {
     }
 }
 dependencies {
+    if (discordSdk) {
+        implementation(files("libs/discord_partner_sdk.aar"))
+        implementation("androidx.browser:browser:1.8.0")
+    }
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
     implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.2")
     implementation("androidx.media3:media3-datasource:1.9.0")
