@@ -51,7 +51,7 @@ private fun request(query: String): JSONArray {
     val c = URL("https://lrclib.net/api/search?$query").openConnection() as HttpURLConnection
     c.connectTimeout = 10000
     c.readTimeout = 10000
-    c.setRequestProperty("User-Agent", "Icetify (https://github.com/cloxyowo/icetify)")
+    c.setRequestProperty("User-Agent", "Icetify (https://github.com/iqcyy/icetify)")
     try {
         return JSONArray(c.inputStream.bufferedReader().readText())
     } finally {

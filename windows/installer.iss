@@ -4,8 +4,8 @@
 AppId={{6D0B6C0A-5B0E-4C53-9C43-0E9B4C1F7A52}
 AppName=Icetify
 AppVersion={#Version}
-AppPublisher=cloxyowo
-AppPublisherURL=https://github.com/cloxyowo/icetify
+AppPublisher=iqcyy
+AppPublisherURL=https://github.com/iqcyy/icetify
 DefaultDirName={localappdata}\Programs\Icetify Native
 DisableDirPage=yes
 DisableProgramGroupPage=yes

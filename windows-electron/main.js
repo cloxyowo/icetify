@@ -119,7 +119,7 @@ async function lyrics(track, seconds) {
   const title = track.title.replace(/\s*[([].*?[)\]]/g, '') || track.title
   const artist = track.artist.replace(/ - Topic$/, '')
   const ask = async params => (await get(`https://lrclib.net/api/search?${new URLSearchParams(params)}`,
-    { headers: { 'User-Agent': 'Icetify (https://github.com/cloxyowo/icetify)' } })).json()
+    { headers: { 'User-Agent': 'Icetify (https://github.com/iqcyy/icetify)' } })).json()
   let found = await ask({ track_name: title, artist_name: artist })
   if (!found.length) found = await ask({ q: `${artist} ${title}` })
   const gap = x => seconds > 0 ? Math.abs((x.duration || 0) - seconds) : 0

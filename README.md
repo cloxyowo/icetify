@@ -24,7 +24,7 @@ other things it does:
 
 ## download
 
-it's in [releases](https://github.com/cloxyowo/icetify/releases). `.exe` for windows 10/11, `.apk` for android 10 and up.
+it's in [releases](https://github.com/iqcyy/icetify/releases). `.exe` for windows 10/11, `.apk` for android 10 and up.
 
 windows will probably complain that it doesn't know the app. that's because it isn't signed, click "more info" and then
 "run anyway".

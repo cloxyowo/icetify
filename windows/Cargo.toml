@@ -4,7 +4,7 @@ version = "0.16.2"
 edition = "2021"
 description = "Icetify for Windows"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/cloxyowo/icetify"
+repository = "https://github.com/iqcyy/icetify"
 publish = false
 
 [dependencies]

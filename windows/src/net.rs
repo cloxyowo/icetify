@@ -427,7 +427,7 @@ pub fn lyrics(track: &Track, seconds: f64) -> Res<Vec<Line>> {
     let title = if cut.is_empty() { track.title.clone() } else { cut };
     let artist = track.artist.trim_end_matches(" - Topic");
     let ask = |query: String| -> Res<Vec<Value>> {
-        let t = text(&format!("https://lrclib.net/api/search?{query}"), "Icetify (https://github.com/cloxyowo/icetify)")?;
+        let t = text(&format!("https://lrclib.net/api/search?{query}"), "Icetify (https://github.com/iqcyy/icetify)")?;
         serde_json::from_str(&t).map_err(|e| e.to_string())
     };
     let mut found = ask(format!("track_name={}&artist_name={}", encode(&title), encode(artist)))?;

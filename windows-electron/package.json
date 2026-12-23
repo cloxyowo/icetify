@@ -3,7 +3,7 @@
   "productName": "Icetify",
   "version": "0.13.0",
   "description": "Icetify for Windows",
-  "author": "cloxyowo",
+  "author": "iqcyy",
   "license": "GPL-3.0-or-later",
   "private": true,
   "main": "main.js",
