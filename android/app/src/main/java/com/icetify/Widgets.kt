@@ -89,6 +89,13 @@ object Widgets {
         }
     }
 
+    /** Widgets know their playlist by its name. */
+    fun rename(context: Context, old: String, new: String) {
+        val edit = prefs(context).edit()
+        prefs(context).all.forEach { (key, value) -> if (key.startsWith("widget_") && value == old) edit.putString(key, new) }
+        edit.apply()
+    }
+
     fun refreshLists(context: Context) {
         val app = context.applicationContext
         AppWidgetManager.getInstance(app).getAppWidgetIds(ComponentName(app, PlaylistWidget::class.java))

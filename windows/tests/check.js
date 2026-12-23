@@ -19,7 +19,7 @@ const server = http.createServer((q, r) => {
 })
 const song = (i, n = 'Song') => ({ id: `${n}${String(i).padStart(11 - n.length, '0')}`, title: `${n} ${i}`, artist: i % 3 ? 'Someone' : 'Somebody & Friends', art: '', explicit: i % 4 === 0 })
 const list = (n, name) => Array.from({ length: n }, (_, i) => song(i, name))
-const lib = (extra = {}) => ({ favorites: list(20), recent: [], playlists: [{ name: 'Mix', art: '', tracks: list(6, 'Mix') }], queue: [], index: 0, shuffle: false, repeat: 0, volume: 1, style: 'Glow', offsets: {}, festive: false, at: 0, ...extra })
+const lib = (extra = {}) => ({ favorites: list(20), recent: [], playlists: [{ name: 'Mix', art: '', tracks: list(6, 'Mix') }], queue: [], index: 0, shuffle: false, repeat: 0, volume: 1, style: 'Glow', offsets: {}, festive: false, at: 0, autoplay: false, ...extra })
 let bad = 0, good = 0
 const ok = (name, pass, extra = '') => { pass ? good++ : bad++; console.log(pass ? 'ok  ' : 'BAD ', name, pass ? '' : JSON.stringify(extra)) }
 function run(name, steps, { data = lib(), tone = '/a.wav', env = {}, dir } = {}) {
@@ -161,7 +161,7 @@ tap OpenList("Mix")\nwait 500\ntap ShuffleAll\nuntil loading false\nstate mixed\
     ok('heart puts it first in favorites', s.liked.favorites[0] === 'Mix 1' && s.liked.favorites.length === 21)
     ok('new playlist from the menu', JSON.stringify(s.added.playlists) === '[["Mix",5],["New one",1]]' && s.added.toast === 'Added to New one' && !s.added.dialog, s.added.playlists)
     ok('empty playlist', s.empty.rows.length === 0 && s.ask.dialog)
-    ok('delete playlist goes to Browse', s.deleted.playlists.length === 1 && s.deleted.tab === 'Browse' && !s.deleted.dialog)
+    ok('delete playlist goes home', s.deleted.playlists.length === 1 && s.deleted.tab === 'Home' && !s.deleted.dialog)
     ok('shuffle button', s.mixed.shuffle && s.mixed.queue.length === 5 && s.mixed.playing)
     ok('all of it is saved', saved.playlists.length === 1 && saved.favorites.length === 21 && saved.queue.length === 5 && saved.shuffle, saved)
   },
@@ -206,6 +206,89 @@ click 600 20\nkey Tab\nkey Tab\nstate ring\nkey Enter\nwait 100\nstate entered\n
     ok('a wrong link is refused', s.wrong.dialog && s.wrong.playlists.length === 1)
     ok('a name makes an empty playlist', s.made.open === 'Mix (2)' && s.made.playlists.length === 3 && !s.made.dialog && s.made.rows.length === 0, s.made.playlists)
     ok('a Spotify playlist arrives', s.got.playlists.length === 2 && s.got.playlists[1][1] > 20 && s.got.open === s.got.playlists[1][0] && s.got.rows.length > 20, s.got.playlists)
+  },
+  async autoplay() {
+    const two = lib({ autoplay: true, playlists: [{ name: 'Mix', art: '', tracks: list(2, 'Mix') }] }), last = 'tap OpenList("Mix")\nwait 700\ntap Row(1)\nuntil playing true\nuntil loading false\n', seek = 'click 934 782\nwait 100\n'
+    const [a, b, c, d, e] = await Promise.all([
+      run('autoplay', `until unknown false\n${last}until long 12\nstate more\n${seek}until index 2\nuntil loading false\nstate on`, { data: two, env: { ICETIFY_RADIO: '5' } }),
+      run('autoplaynext', `${last}tap Next song\nwait 100\nstate asked\nuntil index 2\nuntil loading false\nstate on`, { data: two, env: { ICETIFY_RADIO: '5' } }),
+      run('autoplaynone', `${last}wait 1500\n${seek}until playing false\nuntil loading false\nwait 200\nstate end\ntap Next song\nuntil index 0\nuntil loading false\nstate around`, { data: two, env: { ICETIFY_RADIO: '0' } }),
+      run('radio', `until unknown false\n${play}tap Menu(Track { id: "Song0000004"\nwait 400\ntap Radio\nuntil long 11\nuntil loading false\nstate other\nwait 1500\ntap Menu(Track { id: "Song0000004"\nwait 400\ntap Radio\nwait 200\nstate same\nuntil long 11\nstate again`, { env: { ICETIFY_RADIO: '5' } }),
+      run('autoplayoff', `${last}tap Settings\nwait 400\ntap Autoplay\nwait 100\nkey Escape\nwait 1200\nstate off\nwait 500`, { data: { ...two, repeat: 1 }, env: { ICETIFY_RADIO: '5' } })])
+    ok('similar songs join the queue', a.s.more.index === 1 && a.s.more.queue[2] === 'Radio 0' && a.s.more.playing, a.s.more.queue)
+    ok('and play after the last one', a.s.on.index === 2 && a.s.on.playing && a.s.on.loaded === 'Radio000000', [a.s.on.index, a.s.on.loaded])
+    ok('next waits for them while the music plays on', b.s.asked.index === 1 && b.s.asked.playing && b.s.asked.toast.startsWith('Finding') && b.s.on.index === 2 && b.s.on.playing, [b.s.asked.index, b.s.asked.toast])
+    ok('without similar songs the music ends', c.s.end.index === 1 && !c.s.end.playing && !c.s.end.loading && c.s.end.toast.startsWith("Couldn't find") && c.s.around.index === 0, [c.s.end.index, c.s.end.toast, c.s.around.index])
+    ok('radio starts with its song', d.s.other.queue[0] === 'Song 4' && d.s.other.queue[1] === 'Radio 0' && d.s.other.playing, d.s.other.queue)
+    ok('radio of the playing song does not interrupt it', d.s.same.playing && !d.s.same.loading && d.s.same.at > 1.4 && d.s.again.long === 11 && d.s.again.index === 0, [d.s.same.loading, d.s.same.at, d.s.again.long])
+    ok('autoplay is off with repeat and by its switch', e.s.off.long === 2 && !e.s.off.autoplay && e.saved.autoplay === false, [e.s.off.long, e.s.off.autoplay])
+  },
+  async home() {
+    const env = { ICETIFY_RADIO: '30' }, on = lib({ autoplay: true, recent: list(6, 'Old') }), wait = 'until unknown false\nwait 900\n'
+    const taste = p => JSON.parse(fs.readFileSync(path.join(p.dir, 'taste.json')))
+    const [a, b, c, d] = await Promise.all([
+      run('home', `${wait}state home\ntap OpenMix(1)\nwait 700\nstate mix\ntap KeepMix\nwait 500\nstate kept\ntap Go(Home)\nwait 500\nmove 340 300\nwait 400\ntap PlayMix(0)\nuntil loading false\nstate playing`, { data: on, env }),
+      run('homesingle', `${wait}tap Go(Recent)\nwait 700\ntap Row(2)\nuntil long 26\nuntil loading false\nstate old\ntap Go(Favorites)\nwait 700\ntap Row(2)\nuntil loading false\nwait 1500\nstate fav\nclick 560 66\ntype daft punk\nwait 500\nuntil status Ready\nwait 900\ntap Row(1)\nuntil long 26\nuntil loading false\nstate found`, { data: on, env }),
+      run('homelearns', `${wait}${play}wait 500\ntap Next song\nuntil index 3\nuntil loading false\nwait 300\nclick 934 782\nuntil index 4\nuntil loading false\nstate s\ntap Menu(Track { id: "Song0000005"\nwait 400\ntap NotForMe\nwait 300\nstate no`, { data: on, env }),
+      run('homenew', 'wait 700\nstate a\ntap Go(Favorites)\nwait 300\ntap Go(Home)\nwait 300\nstate b', { data: '{}', env })])
+    const mixes = a.s.home.mixes.map(m => m[0])
+    ok('the app opens at home with mixes and songs', a.s.home.tab === 'Home' && mixes[0] === 'Your mix' && mixes.some(m => m.startsWith('Someone')) && a.s.home.rows.length === 20, [mixes, a.s.home.rows.length])
+    ok('a mix opens and can be kept', a.s.mix.tab === 'Mix' && a.s.mix.rows.length > 5 && a.s.kept.playlists.length === 2 && a.s.kept.playlists[1][0] === mixes[1] && a.s.kept.tab === 'Playlist', [a.s.mix.rows.length, a.s.kept.playlists])
+    ok('and plays from its card', a.s.playing.playing && a.s.playing.long === a.s.home.mixes[0][1], a.s.playing.long)
+    ok('the page is kept for next time', taste(a).home.songs.length === 20)
+    ok('a song outside a playlist is followed by picks', b.s.old.queue[0] === 'Old 2' && b.s.old.queue.slice(1).every(t => t.startsWith('Radio')), b.s.old.queue)
+    ok('lists keep their order', b.s.fav.long === 20 && b.s.fav.index === 2 && b.s.fav.queue[3] === 'Song 3', b.s.fav.queue)
+    ok('searched songs are followed by picks too', b.s.found.queue[0] === b.s.found.rows[1] && b.s.found.queue[1].startsWith('Radio') && b.s.found.playing, b.s.found.queue)
+    const heard = Object.fromEntries(c.s.s.heard_songs.map(h => [h[0], h.slice(1).join()]))
+    ok('it learns from plays and skips', heard['Song 2'] === '0,1' && heard['Song 3'] === '1,0', heard)
+    ok('a song that is not for me leaves the queue', !c.s.no.queue.includes("Song 5") && c.s.no.playing && c.s.no.toast.startsWith('Got it') && c.s.no.favorites.length === 20, c.s.no.queue)
+    ok('without any songs home shows the charts', a.s.home.unknown === false && d.s.a.unknown && d.s.a.tab === 'Home' && d.s.b.tab === 'Home' && !d.s.b.mixes.length)
+  },
+  async moving() {
+    const drag = (x, from, to) => `move ${x} ${from}\ndown\nmove ${x} ${from + 10 * Math.sign(to - from)}\nwait 60\nmove ${x} ${(from + to) / 2}\nwait 60\nmove ${x} ${to}\nwait 100\n`, mix = 'tap OpenList("Mix")\nwait 900\n'
+    const [a, b, c] = await Promise.all([
+      run('moving', `${mix}${drag(600, 315, 455)}state held\nshot ${path.join(os.tmpdir(), 'icetify-held.png')}\nup\nwait 600\nstate down\n${drag(600, 595, 200)}up\nwait 500\nstate top\nmove 600 315\ndown\nmove 600 318\nup\nuntil playing true\nstate click\nwait 500`),
+      run('movingqueue', `${mix}tap Row(1)\nuntil loading false\nwait 900\nstate before\n${drag(1100, 425, 495)}up\nwait 400\nstate one\n${drag(1100, 565, 425)}up\nwait 500\nstate two\ntap Next song\nuntil index 2\nuntil loading false\nstate next\nwait 500`),
+      run('movingfar', `tap OpenList("Long")\nwait 900\nmove 600 315\ndown\nmove 600 400\nwait 50\nmove 600 815\nwait 2500\nup\nwait 500\nstate far\ntap Go(Favorites)\nwait 700\n${drag(600, 315, 455)}up\nwait 300\nstate fav\ntap OpenList("Mix")\nwait 900\nclick 600 20\n${'key Tab\n'.repeat(40)}state tabs`, { data: lib({ playlists: [{ name: 'Long', art: '', tracks: list(60, 'Long') }, { name: 'Mix', art: '', tracks: list(6, 'Mix') }] }) })])
+    const n = l => l.map(t => +t.split(' ')[1]).join('')
+    ok('a held song moves others aside', n(a.s.held.openRows) === '120345', a.s.held.openRows)
+    ok('it stays where it is dropped', n(a.s.down.openRows) === '120345' && !a.s.down.playing && !a.s.down.dialog, a.s.down.openRows)
+    ok('and can go to the top', n(a.s.top.openRows) === '412035' && n(a.saved.playlists[0].tracks.map(t => t.title)) === '412035', a.s.top.openRows)
+    ok('a click still plays', a.s.click.playing && a.s.click.index === 0 && a.s.click.queue[0] === 'Mix 4', a.s.click.queue)
+    ok('the playing song keeps playing in a sorted queue', b.s.before.index === 1 && b.s.one.queue[b.s.one.index] === 'Mix 1' && b.s.two.queue[b.s.two.index] === 'Mix 1' && b.s.two.playing && b.s.two.loaded === 'Mix00000001', [b.s.one.queue, b.s.one.index, b.s.two.queue, b.s.two.index])
+    ok('next follows the new order', n(b.s.two.queue) === '210345' && b.s.next.loaded === 'Mix00000000', [b.s.next.queue, b.s.next.index])
+    ok('the list scrolls along', c.s.far.openRows.indexOf('Long 0') > 12 && c.s.far.scroll > 400, [c.s.far.openRows.indexOf('Long 0'), c.s.far.scroll])
+    ok('favorites keep their order', c.s.fav.favorites[0] === 'Song 0' && !c.s.fav.playing, c.s.fav.favorites.slice(0, 4))
+  },
+  async rename() {
+    const { s, saved } = await run('rename', `tap OpenList("Mix")\nwait 700\ntap RenameDialog\nwait 400\nstate ask\ntype Other\nkey Enter\nwait 400\nstate taken\nkey Ctrl+a\ntype  Road trip \ntap Rename\nwait 500\nstate done\ntap RenameDialog\nwait 300\nkey Ctrl+a\nkey Backspace\nkey Enter\nwait 200\nstate none\nkey Escape\nwait 600`, { data: lib({ playlists: [{ name: 'Mix', art: '', tracks: list(6, 'Mix') }, { name: 'Other', art: '', tracks: [] }] }) })
+    ok('renaming starts with the old name', s.ask.dialog && s.ask.typed === 'Mix', s.ask.typed)
+    ok('a name that is taken is refused', s.taken.dialog && s.taken.playlists[0][0] === 'Mix')
+    ok('the playlist has its new name', s.done.open === 'Road trip' && s.done.rows.length === 6 && !s.done.dialog && saved.playlists[0].name === 'Road trip', [s.done.open, s.done.playlists])
+    ok('it needs a name', s.none.dialog && s.none.playlists[0][0] === 'Road trip')
+  },
+  async backup() {
+    const file = path.join(os.tmpdir(), `icetify-file-${process.pid}`), env = { ICETIFY_FILE: file }
+    const a = await run('backup', 'tap Settings\nwait 500\ntap Export\nuntil toast Backup saved\nstate saved\ntap Restore\nwait 500\nstate same', { env })
+    const v = JSON.parse(fs.readFileSync(file))
+    ok('a backup holds favorites and playlists', a.s.saved.toast === 'Backup saved' && v.favorites.length === 20 && v.playlists[0].tracks.length === 6 && !('queue' in v), a.s.saved.toast)
+    ok('restoring it twice adds nothing', a.s.same.toast.startsWith('Everything') && a.s.same.favorites.length === 20, a.s.same.toast)
+    const b = await run('restore', 'tap Settings\nwait 500\ntap Restore\nwait 500\nstate a\nwait 600', { env, data: lib({ favorites: list(3, 'Else'), playlists: [] }) })
+    ok('restoring adds to what is there', b.s.a.favorites.length === 23 && b.s.a.favorites[0] === 'Else 0' && b.s.a.playlists[0][1] === 6 && b.s.a.toast === 'Added 26 songs and 1 playlist' && b.saved.favorites.length === 23, [b.s.a.favorites.length, b.s.a.toast])
+    fs.writeFileSync(file, 'something else')
+    const c = await run('restorebad', 'tap Settings\nwait 500\ntap Restore\nwait 500\nstate a', { env })
+    ok('another file is refused', c.s.a.toast.includes('not an Icetify backup') && c.s.a.favorites.length === 20, c.s.a.toast)
+    fs.rmSync(file)
+  },
+  async newer() {
+    const say = (tag, url = 'https://github.com/x/y/releases/tag/1') => ({ ICETIFY_LATEST: JSON.stringify({ tag_name: tag, html_url: url }) })
+    const [a, b, c] = await Promise.all([run('newer', 'until newer 99.1.0\nwait 200\nstate a\ntap Update\nwait 100\ntap Settings\nwait 500\nstate b', { env: say('v99.1.0') }), run('newerold', 'wait 700\nstate a', { env: say('v0.1.0') }), run('newerodd', 'wait 700\nstate a', { env: say('v99.1.0', 'https://example.com/') })])
+    ok('a new version is offered', a.s.a.newer === '99.1.0' && a.out.includes('opens https://github.com/x/y/releases/tag/1'), a.s.a.newer)
+    ok('an old one and other pages are not', b.s.a.newer === null && c.s.a.newer === null, [b.s.a.newer, c.s.a.newer])
+  },
+  async even() {
+    const { s, saved } = await run('even', `${play}state on\ntap Settings\nwait 500\ntap Even\nwait 100\nstate off\nwait 600`, { env: { ICETIFY_LOUD: '6.0206' } })
+    ok('loud songs are turned down', Math.abs(s.on.gain - .5) < .001 && s.on.volume === 1 && s.off.gain === 1 && saved.even === false, [s.on.gain, s.off.gain])
   },
   async calm() {
     const { s } = await run('calm', `${play}tap OpenFull\nwait 300\nstate full\nkey Escape\nwait 400\nstate shut\ntap Logo\ntap Logo\ntap Logo\nwait 200\nstate xmas`, { env: { ICETIFY_CALM: '1' } })

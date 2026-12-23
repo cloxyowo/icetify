@@ -8,7 +8,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -119,10 +120,29 @@ fun NowPlaying(track: Track, player: MediaController, version: Int, liked: Boole
     if (casting) CastDialog { casting = false }
     var discord by remember { mutableStateOf(false) }
     if (discord) DiscordDialog { discord = false }
+    var equalizer by remember { mutableStateOf(false) }
+    if (equalizer) EqualizerSheet { equalizer = false }
+
+    // A song can be in the queue twice, so the rows are numbered
+    val rows = remember(queue) {
+        val seen = HashMap<String, Int>()
+        queue.map { t -> val n = (seen[t.id] ?: 0) + 1; seen[t.id] = n; "${t.id}#$n" to t }
+    }
+    // While a row is moved, until the player has caught up
+    var order by remember(rows) { mutableStateOf<List<Pair<String, Track>>?>(null) }
+    val list = rememberLazyListState()
+    val reorder = rememberReorder(list, 40f, 40f)
+    reorder.keys = (order ?: rows).map { it.first }
+    reorder.move = { from, to -> order = (order ?: rows).toMutableList().apply { add(to, removeAt(from)) } }
+    fun dropped(key: String) {
+        val from = rows.indexOfFirst { it.first == key }
+        val to = order?.indexOfFirst { it.first == key } ?: from
+        if (from >= 0 && to >= 0 && from != to) player.moveMediaItem(from, to) else order = null
+    }
 
     Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
         Aurora(track.art, Modifier.source(backdrop))
-        LazyColumn(Modifier.fillMaxSize().safeDrawingPadding(),
+        LazyColumn(Modifier.fillMaxSize().safeDrawingPadding(), list,
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             item {
@@ -156,7 +176,7 @@ fun NowPlaying(track: Track, player: MediaController, version: Int, liked: Boole
                         }
                     }
 
-                    Column(Modifier.padding(top = 20.dp).fillMaxWidth().glass(backdrop, 34.dp).padding(18.dp)) {
+                    Column(Modifier.padding(top = 20.dp).fillMaxWidth().glass(backdrop, 34.dp, dark = false).padding(18.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(track.title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold,
@@ -185,14 +205,17 @@ fun NowPlaying(track: Track, player: MediaController, version: Int, liked: Boole
                 }
             }
             item {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(bottom = 8.dp)) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(bottom = 8.dp), Arrangement.spacedBy(8.dp)) {
+                    Pill("Equalizer", Sound.on) { equalizer = true }
                     Pill("Discord status") { discord = true }
                 }
             }
-            itemsIndexed(queue) { i, t ->
+            items(order ?: rows, key = { it.first }) { (key, t) ->
+                val i = rows.indexOfFirst { it.first == key }
                 TrackRow(t, { player.seekTo(i, 0L); player.prepare(); player.play() },
-                    Modifier.animateItem(), i == index, i == index && playing) {
+                    movable(reorder, key), i == index, i == index && playing) {
                     IconTap(Icons.Close, "Remove from queue", Dim, 18.dp) { player.removeMediaItem(i) }
+                    Grip(reorder, key) { dropped(key) }
                 }
             }
         }

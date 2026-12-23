@@ -28,7 +28,7 @@ fun encodePlaylists(list: List<Playlist>): String = JSONArray(list.map {
 @Composable
 fun SongMenu(
     track: Track, playlists: List<Playlist>, onClose: () -> Unit, onPlayNext: () -> Unit,
-    onQueue: () -> Unit, onArtist: () -> Unit, onAdd: (String) -> Unit
+    onQueue: () -> Unit, onRadio: () -> Unit, onDislike: () -> Unit, onArtist: () -> Unit, onRemove: (() -> Unit)?, onAdd: (String) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
     @OptIn(ExperimentalMaterial3Api::class)
@@ -40,7 +40,13 @@ fun SongMenu(
                 TextButton({ run(); onClose() }, Modifier.fillMaxWidth()) { Text(label, Modifier.fillMaxWidth()) }
             action("Play next", onPlayNext)
             action("Add to queue", onQueue)
+            action("Start radio", onRadio)
+            action("Not for me", onDislike)
+            if (Offline.has(track.id)) action("Remove download") { Offline.remove(listOf(track)) }
+            else if (Offline.wanted(track.id)) action("Cancel download") { Offline.remove(listOf(track)) }
+            else action("Download") { Offline.add(listOf(track)) }
             action("More from ${track.artist}", onArtist)
+            if (onRemove != null) action("Remove from this playlist", onRemove)
             HorizontalDivider()
             playlists.forEach { p -> action("Add to ${p.name}") { onAdd(p.name) } }
             OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true,

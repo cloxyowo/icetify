@@ -1,7 +1,7 @@
 #![cfg_attr(not(feature = "driver"), windows_subsystem = "windows")]
 //! The window: brings pictures from Skia to the screen and mouse and keys to the app.
 #![cfg_attr(feature = "driver", recursion_limit = "256")]
-mod anim; mod app; mod discord; mod eq; mod full; mod glass; mod images; mod net; mod player; mod screen; mod store; mod ui; mod view;
+mod anim; mod app; mod discord; mod eq; mod full; mod glass; mod images; mod net; mod pick; mod player; mod screen; mod store; mod taste; mod ui; mod view;
 #[cfg(feature = "driver")] mod driver;
 
 use app::{Act, App, Key, Msg};
@@ -101,6 +101,10 @@ impl Shell {
         for a in std::mem::take(&mut app.window) { match a {
             Act::Minimize => w.set_minimized(true),
             Act::Maximize => w.set_maximized(!w.is_maximized()),
+            Act::Export | Act::Restore => {
+                let (proxy, owner, save) = (self.proxy.clone(), handle(w), matches!(a, Act::Export));
+                std::thread::spawn(move || { let _ = proxy.send_event(Msg::Picked(save, pick::backup(owner, save))); });
+            }
             _ => events.exit()
         } }
         let typing = app.typing_in().is_some();
@@ -124,6 +128,7 @@ impl Shell {
         let act = app.ui.hot.first().and_then(|i| app.ui.hits.iter().find(|h| h.id == *i)).map(|h| &h.act);
         let cursor = match (edge, act) {
             (Some(e), _) if app.ui.down == 0 => e.into(),
+            _ if matches!(app.drag, app::Drag::Lift(l) if l.live) => CursorIcon::Grabbing,
             (_, Some(Act::Search | Act::Type)) => CursorIcon::Text,
             (_, Some(Act::Swipe)) => if app.ui.down != 0 { CursorIcon::Grabbing } else { CursorIcon::Grab },
             (_, None | Some(Act::None | Act::Logo | Act::CloseDialog | Act::Thumb(..) | Act::Minimize | Act::Maximize | Act::Quit)) => CursorIcon::Default,

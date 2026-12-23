@@ -6,6 +6,8 @@ use std::{collections::HashMap, hash::{Hash, Hasher}, rc::Rc};
 
 pub const ICE: Color4f = rgb(0x9BD8FF);
 pub const INK: Color4f = rgb(0x070A14);
+/// The black of glass bars.
+pub const COAL: Color4f = rgb(0x0A0A0B);
 pub const PINK: Color4f = rgb(0xFF4D74);
 pub const DIM: Color4f = white(0.7);
 pub const WHITE: Color4f = white(1.0);
@@ -333,8 +335,8 @@ pub fn masked(c: &Canvas, r: Rect, stops: &[(f32, f32)], draw: impl FnOnce()) {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Icon { Play, Pause, Next, Prev, Close, Heart, More, Shuffle, Repeat, Down, Home, Clock, Volume, Plus, Gear, Moon, Lines, Trash, Sliders }
-const ICONS: [&str; 19] = ["M8,5v14l11,-7z", "M6,19h4V5H6zM14,5v14h4V5z", "M6,18l8.5,-6L6,6zM16,6v12h2V6z", "M6,6h2v12H6zM9.5,12l8.5,6V6z",
+pub enum Icon { Play, Pause, Next, Prev, Close, Heart, More, Shuffle, Repeat, Down, Home, Clock, Volume, Plus, Gear, Moon, Lines, Trash, Sliders, Pencil, Get, Compass, Left, Right }
+const ICONS: [&str; 24] = ["M8,5v14l11,-7z", "M6,19h4V5H6zM14,5v14h4V5z", "M6,18l8.5,-6L6,6zM16,6v12h2V6z", "M6,6h2v12H6zM9.5,12l8.5,6V6z",
     "M19,6.41L17.59,5 12,10.59 6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 12,13.41 17.59,19 19,17.59 13.41,12z",
     "M12,21.35l-1.45,-1.32C5.4,15.36 2,12.28 2,8.5 2,5.42 4.42,3 7.5,3c1.74,0 3.41,0.81 4.5,2.09C13.09,3.81 14.76,3 16.5,3 19.58,3 22,5.42 22,8.5c0,3.78 -3.4,6.86 -8.55,11.54z",
     "M3,12a2,2 0,1 0,4 0a2,2 0,1 0,-4 0M10,12a2,2 0,1 0,4 0a2,2 0,1 0,-4 0M17,12a2,2 0,1 0,4 0a2,2 0,1 0,-4 0",
@@ -348,7 +350,11 @@ const ICONS: [&str; 19] = ["M8,5v14l11,-7z", "M6,19h4V5H6zM14,5v14h4V5z", "M6,18
     "M12.34,2.02C6.59,1.82 2,6.42 2,12c0,5.52 4.48,10 10,10c3.71,0 6.93,-2.02 8.66,-5.02C13.15,16.73 8.57,8.55 12.34,2.02z",
     "M4,5h16v2H4zM4,9h10v2H4zM4,13h16v2H4zM4,17h10v2H4z",
     "M6,19c0,1.1 0.9,2 2,2h8c1.1,0 2,-0.9 2,-2V7H6zM19,4h-3.5l-1,-1h-5l-1,1H5v2h14z",
-    "M7,18h2V6H7v12zM11,22h2V2h-2v20zM3,14h2v-4H3v4zM15,18h2V6h-2v12zM19,10v4h2v-4h-2z"];
+    "M7,18h2V6H7v12zM11,22h2V2h-2v20zM3,14h2v-4H3v4zM15,18h2V6h-2v12zM19,10v4h2v-4h-2z",
+    "M3,17.25V21h3.75L17.81,9.94l-3.75,-3.75L3,17.25zM20.71,7.04c0.39,-0.39 0.39,-1.02 0,-1.41l-2.34,-2.34c-0.39,-0.39 -1.02,-0.39 -1.41,0l-1.83,1.83 3.75,3.75 1.83,-1.83z",
+    "M19,9h-4V3H9v6H5l7,7 7,-7zM5,18v2h14v-2H5z",
+    "M12,2A10,10 0,0 0,2 12A10,10 0,0 0,12 22A10,10 0,0 0,22 12A10,10 0,0 0,12 2zM16.6,7.4L14,14L7.4,16.6L10,10zM12,10.9A1.1,1.1 0,0 0,10.9 12A1.1,1.1 0,0 0,12 13.1A1.1,1.1 0,0 0,13.1 12A1.1,1.1 0,0 0,12 10.9z",
+    "M15.41,7.41L14,6l-6,6 6,6 1.41,-1.41L10.83,12z", "M10,6L8.59,7.41 13.17,12l-4.58,4.59L10,18l6,-6z"];
 
 #[cfg(test)]
 mod tests {

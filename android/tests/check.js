@@ -122,6 +122,10 @@ async function main() {
 
   ok('it opens', !!await open(), 'no search field after a minute')
   alive('opening')
+  await see('the home page says hello', n => /^(Picked for you|Play and heart)/.test(n.text)); shot('home')
+  if (!await find(n => /^(You might like|Popular right now)$/.test(n.text), { time: 30 })) note('The home page found no songs here')
+  shot('home-songs'); alive('the home page')
+  await tab('Browse')
   const answer = await find(n => n.about === 'More options' || /^(Couldn't load songs|No songs found)/.test(n.text), { time: 45 })
   if (answer?.about !== 'More options') note(`Browse shows no songs here: ${answer?.text || 'still loading'}`)
   shot('browse'); alive('Browse')
@@ -150,7 +154,7 @@ async function main() {
   const menu = third && (await screen()).filter(n => n.about === 'More options').sort((a, b) => Math.abs(a.y - third.y) - Math.abs(b.y - third.y))[0]
   if (menu) {
     sh(`input tap ${menu.x} ${menu.y}`); await wait(1200)
-    await see('the song menu opens', 'Play next'); shot('menu')
+    await see('the song menu opens', 'Play next'); await see('songs can be turned down', 'Not for me'); shot('menu')
     await reach('Add to Test list'); await home()
     await tab('Playlists')
     await see('the song is in the playlist', '3 songs')

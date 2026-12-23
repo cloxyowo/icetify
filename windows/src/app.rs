@@ -1,24 +1,31 @@
 //! What the app knows and what every click, key and answer from the internet does to it.
-use crate::{anim::*, discord::{self, Song, Want}, eq, glass::Aurora, images::{Images, Shared}, net::{self, Line}, player::{Event, Player}, store::{self, Library, Playlist, Track, Tracks}, ui::*};
+use crate::{anim::*, discord::{self, Song, Want}, eq, glass::Aurora, images::{Images, Shared}, net::{self, Line}, player::{Event, Player}, store::{self, Library, Playlist, Track, Tracks}, taste::{self, Home, Likes, Mix, Taste}, ui::*};
 use skia_safe::{Contains, Image, Point, Rect};
 use windows::Media::Core::MediaSource;
 use std::{collections::HashMap, hash::{BuildHasher, Hasher}, sync::{mpsc::Sender, Arc}, time::{SystemTime, UNIX_EPOCH}};
 
 pub type Res<T> = Result<T, String>;
-pub enum Msg { Found(u64, Res<Tracks>), Stream(u64, Res<MediaSource>), Lyrics(String, Res<Vec<Line>>), Imported(Res<Playlist>), Image(String, bool, Option<Shared>), Player(Event), Discord(&'static str) }
+pub enum Msg { Found(u64, Res<Tracks>), Stream(u64, Res<MediaSource>), Lyrics(String, Res<Vec<Line>>), Imported(Res<Playlist>), Image(String, bool, Option<Shared>), Player(Event), Discord(&'static str),
+    Radio(u64, Res<Tracks>), Newer(Option<(String, String)>), Picked(bool, Option<std::path::PathBuf>), Home(Option<Home>) }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Tab { Browse, Favorites, Recent, Playlist }
-impl Tab { pub fn name(self) -> &'static str { ["Browse", "Favorites", "Recent", "Playlist"][self as usize] } }
+pub enum Tab { Home, Browse, Favorites, Recent, Playlist, Mix }
+impl Tab { pub fn name(self) -> &'static str { ["Home", "Browse", "Favorites", "Recent", "Playlist", "Mix"][self as usize] } }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Status { Ready, Loading, Offline }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Area { View, Places, Queue, Lines, Dialog }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum WordsAre { Loading, Failed, Missing, Ready }
-pub enum Dialog { Menu(Arc<Track>), Delete, Import { busy: bool, note: &'static str }, Settings, Equalizer }
+pub enum Dialog { Menu(Arc<Track>), Delete, Rename(&'static str), Import { busy: bool, note: &'static str }, Settings, Equalizer }
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Drag { None, Seek(f32, f32), Volume(f32, f32), Swipe(f32), Thumb(Area, f32, f32, f32), Select(f32), Band(usize, f32, f32) }
+pub enum Drag { None, Seek(f32, f32), Volume(f32, f32), Swipe(f32), Thumb(Area, f32, f32, f32), Select(f32), Band(usize, f32, f32), Lift(Lift) }
+/// A song that is held with the mouse: where it is in its list, how far below its top edge it is held, and whether it has moved yet.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Lift { pub queue: bool, pub at: usize, pub grab: f32, pub from: f32, pub live: bool }
+/// The songs that follow the last one: which song they were asked for, and whether they play as soon as they are there.
+#[derive(Default)]
+struct More { run: u64, seed: String, busy: bool, failed: bool, go: bool }
 
 #[derive(Clone, Debug)]
 pub enum Act {
@@ -26,6 +33,7 @@ pub enum Act {
     PlayAll, ShuffleAll, DeleteDialog, Retry, OpenFull, CloseFull, Sleep, QueueRow(usize), Dequeue(usize), Shuffle, Previous, Toggle, Next, Repeat,
     Seek(f32, f32), Volume(f32, f32), Style(&'static str), Shift(f64), Line(f64), RetryLyrics, Swipe, Thumb(Area, f32, f32), CloseDialog, PlayNext, AddToQueue,
     MoreFrom, AddTo(String), Type, Create, DeleteList, Import, Settings, DiscordOn, Equalizer, EqualizerOn, Preset(usize), Custom, Band(usize, f32, f32), Minimize, Maximize, Quit,
+    Radio, Autoplay, Even, RenameDialog, Rename, Export, Restore, Update, OpenMix(usize), PlayMix(usize), KeepMix, Shelf(f32), NotForMe,
 }
 
 pub const GENRES: [&str; 5] = ["Trending", "Electronic", "Hip-Hop/Rap", "Pop", "Lo-Fi"];
@@ -52,10 +60,15 @@ pub struct App {
     pub view: Scroll, pub places: Scroll, pub lined: Scroll, pub queued: Scroll, pub sheet: Scroll,
     pub dialog: Option<Dialog>, pub dialog_open: bool, pub typed: Field, pub toast: (String, f64), pub drag: Drag,
     save_at: Option<f64>, position_at: f64, taps: (u32, f64), pub flakes: Vec<Flake>, pub snow: (f32, f64), pub focused: bool, pub hidden: bool, pub maximized: bool,
-    pub window: Vec<Act>, pub cover: Cover, pub cover_box: Rect, pub logo: Option<(u32, Image)>, pub titles: HashMap<u64, (String, f64, Option<f64>)>, pub boot: f64, pub beat: (String, f64), pub dropped: (f32, bool), pub art_width: f32, pub browsed: bool, pub beats: Vec<crate::view::Beat>, pub moving: Vec<crate::view::Title>, pub lit: Option<crate::full::Lit>, pub bar_top: f32,
+    pub window: Vec<Act>, pub cover: Cover, pub cover_box: Rect, pub logo: Option<(u32, Image)>, pub titles: HashMap<u64, (String, f64, Option<f64>)>, pub boot: f64, pub beat: (String, f64), pub dropped: [(f32, bool); 2], pub art_width: f32, pub browsed: bool, pub beats: Vec<crate::view::Beat>, pub moving: Vec<crate::view::Title>, pub lit: Option<crate::full::Lit>, pub bar_top: f32,
     discord: Option<Sender<Option<Want>>>, told: Option<Want>, says: &'static str,
     /// What shuffle plays after a song, and the song whose link is fetched early, when, and whether that was done.
     pick: (String, String), pub ahead: (String, f64, bool),
+    /// What was learned about the listener, a newer home page that waits until nobody looks at the old one, and when to try again.
+    pub taste: Taste, waiting_home: Option<Home>, home_busy: bool, home_at: f64, hearing: Option<Arc<Track>>, pub shelf: Scroll,
+    more: More, pub newer: Option<(String, String)>,
+    /// Where the first row of the song list and of the queue is on the screen, and when a held song was last moved.
+    pub tops: (f32, f32), lifted_at: f64,
 }
 
 /// Whether something typed is meant as the address of a playlist, not its name.
@@ -67,7 +80,7 @@ impl App {
     pub fn new(send: Arc<dyn Fn(Msg) + Send + Sync>, now: f64) -> App {
         let lib = store::load();
         let (tell, resume_at) = (send.clone(), lib.at);
-        let mut app = App { ui: Ui::new(), images: Images::new(move |m| tell(m)), aurora: Aurora::default(), player: None, send, tab: Tab::Browse, genre: 0,
+        let mut app = App { ui: Ui::new(), images: Images::new(move |m| tell(m)), aurora: Aurora::default(), player: None, send, tab: Tab::Home, genre: 0,
             open: None, online: vec![], status: Status::Loading, search_run: 0, search: Field::default(), typing: None, loaded: None, load_run: 0, resume_at,
             failures: 0, retried: false, sleep_at: None, loading: false, playing: false, duration: 0.0, clock: (0.0, 0.0), queue_run: 0, follow: (9, 0), full: false,
             full_at: 0.0, closing: None, swiped: (0.0, -9.0), words: vec![], words_for: None, words_are: WordsAre::Loading, ask_words: None, active: -2,
@@ -75,11 +88,15 @@ impl App {
             lists: Rows::new(52.0), scene: String::new(), head_at: 0.0, dirty: true, view: Scroll::default(), places: Scroll::default(), lined: Scroll::default(),
             queued: Scroll::default(), sheet: Scroll::default(), dialog: None, dialog_open: false, typed: Field::default(), toast: (String::new(), 0.0),
             drag: Drag::None, save_at: None, position_at: 0.0, taps: (0, 0.0), flakes: vec![], snow: (0.0, 0.0), focused: true, hidden: false, maximized: false, window: vec![],
-            cover: Cover::default(), cover_box: Rect::default(), logo: None, titles: HashMap::new(), boot: now, beat: (String::new(), -9.0), dropped: (0.0, false), art_width: 400.0, browsed: false, beats: vec![], moving: vec![], lit: None, bar_top: 0.0, discord: None, told: None, says: "", pick: Default::default(), ahead: Default::default(), lib };
+            cover: Cover::default(), cover_box: Rect::default(), logo: None, titles: HashMap::new(), boot: now, beat: (String::new(), -9.0), dropped: Default::default(), art_width: 400.0, browsed: false, beats: vec![], moving: vec![], lit: None, bar_top: 0.0, discord: None, told: None, says: "", pick: Default::default(), ahead: Default::default(),
+            taste: Taste::load(), waiting_home: None, home_busy: false, home_at: 0.0, hearing: None, shelf: Scroll::default(),
+            more: More::default(), newer: None, tops: (0.0, 0.0), lifted_at: 0.0, lib };
         app.ui.now = now;
         app.tune();
         app.snowfall();
-        app.find();
+        if app.browsing() { app.find() } else { app.status = Status::Ready }
+        app.make_home();
+        app.work(|| Msg::Newer(net::newer()));
         app
     }
     fn now(&self) -> f64 { self.ui.now }
@@ -91,20 +108,25 @@ impl App {
     /// Many changes in a row are written to disk once.
     fn persist(&mut self) { self.save_at = Some(self.now() + 0.4); self.dirty = true }
     pub fn save(&mut self) { self.save_at = None; self.lib.at = self.position(); store::save(&self.lib) }
-    pub fn quit(&mut self) { if self.save_at.is_some() { self.save() } else { let at = self.position(); store::save_position(at) } }
+    pub fn quit(&mut self) { self.moved_on(false); if self.save_at.is_some() { self.save() } else { let at = self.position(); store::save_position(at) } }
     pub fn say(&mut self, text: impl Into<String>) { self.toast = (text.into(), self.now() + 3.0) }
 
     pub fn current(&self) -> Option<Arc<Track>> { self.lib.queue.get(self.lib.index).cloned() }
     pub fn liked(&self, id: &str) -> bool { self.lib.favorites.iter().any(|t| is(t, id)) }
     pub fn list(&self, name: &str) -> Option<&Playlist> { self.lib.playlists.iter().find(|p| p.name == name) }
     pub fn searching(&self) -> bool { !self.search.text.trim().is_empty() }
-    pub fn browsing(&self) -> bool { self.searching() || self.tab == Tab::Browse }
+    pub fn browsing(&self) -> bool { self.searching() || self.tab == Tab::Browse || self.tab == Tab::Home && self.unknown() }
+    /// Whether there is nothing to build a home page from yet. It shows the charts then.
+    pub fn unknown(&self) -> bool { self.taste.home.songs.is_empty() }
+    pub fn mix(&self) -> Option<&Mix> { self.taste.home.mixes.iter().find(|m| Some(m.name.as_str()) == self.open.as_deref()) }
     pub fn offset(&self) -> f64 { self.current().and_then(|t| self.lib.offsets.get(&t.id).copied()).unwrap_or(0.0) }
     fn shown(&self) -> Tracks {
         if self.browsing() { return self.online.clone() }
         match self.tab {
             Tab::Favorites => self.lib.favorites.clone(),
             Tab::Recent => self.lib.recent.clone(),
+            Tab::Home => self.taste.home.songs.clone(),
+            Tab::Mix => self.mix().map(|m| m.tracks.clone()).unwrap_or_default(),
             _ => self.open.as_deref().and_then(|n| self.list(n)).map(|p| p.tracks.clone()).unwrap_or_default(),
         }
     }
@@ -130,6 +152,7 @@ impl App {
         if !std::mem::take(&mut self.dirty) { return }
         let (now, query) = (self.now(), self.search.text.trim().to_string());
         let scene = if !query.is_empty() { format!("search {query}") } else if self.tab == Tab::Browse { format!("Browse {}", GENRES[self.genre]) }
+            else if self.tab == Tab::Home { format!("Home {}", self.taste.home.made) }
             else { format!("{} {}", self.tab.name(), self.open.as_deref().unwrap_or("")) };
         if self.scene != scene { self.scene = scene.clone(); self.view.jump(0.0); self.head_at = now }
         let list = if self.browsing() && self.status != Status::Ready { vec![] } else { self.shown() };
@@ -154,14 +177,45 @@ impl App {
     // ---- Browsing ----
     fn go(&mut self, tab: Tab, list: Option<Arc<str>>) {
         self.tab = tab; self.open = list; self.search.set(""); self.status = Status::Ready; self.typing = None; self.search_run += 1;
-        if tab == Tab::Browse { self.find() } else { self.touch() }
+        if let Some(h) = self.waiting_home.take_if(|_| tab != Tab::Mix) { self.taste.home = h; self.taste.save() }
+        if self.browsing() { self.find() } else { self.touch() }
+        if tab == Tab::Home { self.make_home() }
     }
     fn find(&mut self) {
         self.search_run += 1;
         let (run, query) = (self.search_run, self.search.text.trim().to_string());
         self.online.clear(); self.status = Status::Loading; self.images.retry(); self.touch();
-        let genre = self.genre;
+        let genre = if self.tab == Tab::Home { 0 } else { self.genre };
         self.work(move || Msg::Found(run, if query.is_empty() { net::chart(genre).or_else(|_| net::search(&format!("{} hits", GENRES[genre]))) } else { net::search(&query) }));
+    }
+
+    // ---- Taste ----
+    /// Puts a new home page together when the old one had its time.
+    fn make_home(&mut self) {
+        #[cfg(feature = "driver")] if std::env::var_os("ICETIFY_RADIO").is_none() && std::env::var_os("ICETIFY_HOME").is_none() { return }
+        let now = taste::clock();
+        if self.home_busy || self.now() < self.home_at || !self.taste.stale(now) { return }
+        self.home_busy = true;
+        let likes = Likes::new(&self.lib, &self.taste, now);
+        self.work(move || Msg::Home(taste::build(&likes, now, |t| net::radio(t).ok())));
+    }
+    fn home_arrived(&mut self, home: Option<Home>) {
+        self.home_busy = false;
+        let Some(h) = home else { self.home_at = self.now() + 60.0; return };
+        if h.songs.is_empty() { return }
+        // Nobody wants the songs to change while they choose one
+        if self.tab == Tab::Mix || self.tab == Tab::Home && !self.unknown() && self.now() - self.boot > 6.0 { self.waiting_home = Some(h); return }
+        self.taste.home = h; self.taste.save();
+        if self.tab == Tab::Home && !self.searching() { self.status = Status::Ready; self.search_run += 1 }
+        self.touch();
+    }
+    /// Remembers how much of the song was heard. Leaving early only counts as skipping when something else plays instead.
+    fn moved_on(&mut self, skipped: bool) {
+        let Some(t) = self.hearing.take() else { return };
+        let (at, long) = (self.position(), self.duration);
+        if !skipped && at < 120.0 && at < long / 2.0 { return }
+        if self.taste.listened(&t, at, long, taste::clock()) { self.taste.save() }
+        if self.unknown() { self.make_home() }
     }
     fn typed_search(&mut self) { self.search_run += 1; self.typing = Some(self.now() + 0.4) }
 
@@ -170,7 +224,42 @@ impl App {
         if list.is_empty() { return }
         if let Some(s) = shuffle { self.lib.shuffle = s }
         self.lib.queue = list; self.lib.index = i; self.queue_run += 1; self.failures = 0;
+        self.more = More { run: self.more.run + 1, ..Default::default() };
         self.start(0.0, false);
+    }
+    /// Plays a song that belongs to no list, and then what someone who picked it might like.
+    fn single(&mut self, t: Arc<Track>) { self.play(vec![t], 0, None); self.ask_more() }
+    /// Plays a song and then others like it. A song that is playing already just goes on.
+    fn radio(&mut self, t: Arc<Track>) {
+        if self.loaded.as_ref() == Some(&t.id) && self.current().is_some_and(|c| c.id == t.id) {
+            self.lib.queue = vec![t]; self.lib.index = 0; self.lib.shuffle = false; self.queue_run += 1; self.persist();
+        } else { self.play(vec![t], 0, Some(false)) }
+        self.ask_more();
+    }
+    /// Whether the music ends after this song unless similar ones are found.
+    fn runs_out(&self) -> bool {
+        let n = self.lib.queue.len();
+        self.lib.autoplay && self.lib.repeat == 0 && n > 0 && self.lib.index + 1 >= n && !(self.lib.shuffle && n > 1)
+    }
+    fn ask_more(&mut self) {
+        let Some(t) = self.current() else { return };
+        self.more = More { run: self.more.run + 1, seed: t.id.clone(), busy: true, failed: false, go: false };
+        let (run, likes, home) = (self.more.run, Likes::new(&self.lib, &self.taste, taste::clock()), self.taste.home.songs.clone());
+        self.work(move || Msg::Radio(run, net::radio(&t).map(|found| likes.follow(&t, found, &home))));
+    }
+    fn more_arrived(&mut self, found: Res<Tracks>) {
+        let go = std::mem::take(&mut self.more.go);
+        self.more.busy = false;
+        let same = |a: &Track, b: &Track| a.id == b.id || a.title.eq_ignore_ascii_case(&b.title) && a.artist.eq_ignore_ascii_case(&b.artist);
+        let new: Tracks = found.unwrap_or_default().into_iter().filter(|t| !self.lib.queue.iter().any(|q| same(q, t))).collect();
+        self.more.failed = new.is_empty();
+        if self.more.failed {
+            if go { self.loading = false; self.say("Couldn't find more songs") }
+            return
+        }
+        self.lib.queue.extend(new);
+        self.persist();
+        if go { self.lib.index += 1; self.start(0.0, false) }
     }
     fn silence(&mut self) {
         self.load_run += 1;
@@ -179,9 +268,11 @@ impl App {
     }
     fn start(&mut self, at: f64, fresh: bool) {
         let Some(t) = self.current() else { return };
+        if !fresh { self.moved_on(true) }
         self.silence();
         self.resume_at = at; self.loading = true;
         if !fresh { self.retried = false }
+        self.more.go = false;
         self.lib.recent.retain(|x| x.id != t.id);
         self.lib.recent.insert(0, t.clone());
         self.lib.recent.truncate(30);
@@ -193,9 +284,10 @@ impl App {
         let Some(t) = self.current() else { return };
         if self.player.is_none() { let send = self.send.clone(); self.player = Player::new(move |e| send(Msg::Player(e))).ok() }
         let (Ok(source), Some(p)) = (link, &self.player) else { return self.failed() };
-        p.volume(self.lib.volume);
+        p.volume(self.lib.volume * self.gain());
         if p.open(&source, self.resume_at).is_err() { return self.failed() }
         let _ = p.describe(&t);
+        self.hearing = Some(t.clone());
         self.loaded = Some(t.id.clone()); self.clock = (self.resume_at, self.now()); self.playing = true;
     }
     /// Stream links can expire: fetch a fresh one once, then move on.
@@ -218,6 +310,17 @@ impl App {
     fn next(&mut self, asked: bool) {
         let n = self.lib.queue.len();
         if n == 0 { return }
+        if self.runs_out() {
+            let asked_for = self.current().is_some_and(|t| t.id == self.more.seed);
+            // One more try when the music would stop otherwise
+            if !asked_for || self.more.busy || self.more.failed && !asked {
+                if !asked_for || !self.more.busy { self.ask_more() }
+                self.more.go = true;
+                if asked { self.say("Finding songs you might like…") }
+                else { let at = self.duration; self.playing = false; self.loading = true; self.clock = (at, self.now()); if let Some(p) = &self.player { p.pause() } }
+                return
+            }
+        }
         if asked || self.lib.repeat != 2 {
             let last = !(self.lib.shuffle && n > 1) && self.lib.index + 1 >= n;
             if !last || self.lib.repeat == 1 || asked { self.lib.index = self.following() }
@@ -264,6 +367,46 @@ impl App {
         if was { self.silence(); self.loading = false; self.resume_at = 0.0; self.start(0.0, false) }
         self.persist();
     }
+    /// Moves a song to another place in the queue or in the open playlist.
+    fn shift(&mut self, queue: bool, from: usize, to: usize) {
+        let open = self.open.clone();
+        let list = if queue { &mut self.lib.queue }
+            else if let Some(p) = self.lib.playlists.iter_mut().find(|p| Some(p.name.as_str()) == open.as_deref()) { &mut p.tracks } else { return };
+        if from >= list.len() || to >= list.len() { return }
+        let t = list.remove(from);
+        list.insert(to, t);
+        if queue {
+            let i = self.lib.index;
+            self.lib.index = if i == from { to } else if from < i && to >= i { i - 1 } else if from > i && to <= i { i + 1 } else { i };
+            self.follow = (self.queue_run, self.lib.index); // the list stays where it is
+        }
+        self.dirty = true;
+    }
+    /// The song under the mouse can be moved in the queue and in playlists.
+    fn lift(&self, act: &Act) -> Option<Lift> {
+        let (queue, at) = match act { Act::QueueRow(n) => (true, *n), Act::Row(n) if self.tab == Tab::Playlist && !self.searching() => (false, *n), _ => return None };
+        let (y, top) = (self.ui.mouse.y, if queue { self.tops.1 } else { self.tops.0 });
+        Some(Lift { queue, at, grab: y - top - at as f32 * 70.0, from: y, live: false })
+    }
+    /// The held song follows the mouse; near the ends of the list the list scrolls along.
+    pub fn carry(&mut self) {
+        let Drag::Lift(mut l) = self.drag else { return };
+        let (y, now) = (self.ui.mouse.y, self.now());
+        if !l.live {
+            if (y - l.from).abs() < 6.0 { return }
+            l.live = true; self.lifted_at = now;
+        }
+        let area = if l.queue { Area::Queue } else { Area::View };
+        let Some(r) = self.ui.areas.iter().find(|a| a.1 == area).map(|a| a.0) else { self.drag = Drag::Lift(l); return };
+        let (top, end) = if l.queue { (r.top + 40.0, r.bottom - 40.0) } else { (r.top + 150.0, self.bar_top - 60.0) };
+        let past = if y < top { y - top } else if y > end { y - end } else { 0.0 };
+        if past != 0.0 { let by = past.clamp(-60.0, 60.0) * 14.0 * (now - self.lifted_at).clamp(0.0, 0.05) as f32; self.scroll(area).by(by); self.ui.busy = true }
+        self.lifted_at = now;
+        let (n, first) = if l.queue { (self.queue.all.len(), self.tops.1) } else { (self.tracks.all.len(), self.tops.0) };
+        let to = ((y - l.grab - first) / 70.0).round().clamp(0.0, n.saturating_sub(1) as f32) as usize;
+        if to != l.at && n > 0 { self.shift(l.queue, l.at, to); l.at = to }
+        self.drag = Drag::Lift(l);
+    }
 
     // ---- Lyrics ----
     pub fn load_words(&mut self) {
@@ -304,6 +447,10 @@ impl App {
             Msg::Image(url, big, image) => self.images.arrived(url, big, image),
             Msg::Player(e) => self.heard(e),
             Msg::Discord(s) => self.says = s,
+            Msg::Radio(run, found) if run == self.more.run => self.more_arrived(found),
+            Msg::Newer(found) => self.newer = found,
+            Msg::Home(found) => self.home_arrived(found),
+            Msg::Picked(save, Some(file)) => self.backup(save, &file),
             _ => {}
         }
     }
@@ -337,6 +484,7 @@ impl App {
                 self.work(move || { let found = net::lyrics(&t, long); Msg::Lyrics(t.id.clone(), found) });
             }
         }
+        if self.playing && self.loaded.is_some() && self.runs_out() && self.current().is_some_and(|t| t.id != self.more.seed) { self.ask_more() }
         self.tell_discord();
         [self.look_ahead(), self.typing, self.save_at, self.playing.then_some(self.position_at), self.sleep_at, self.ask_words].into_iter().flatten().fold(f64::MAX, f64::min)
     }
@@ -371,6 +519,27 @@ impl App {
         self.ui.focus = if matches!(d, Dialog::Import { .. }) { TYPED } else { 0 };
         self.ui.ring = false; self.typed.set(""); self.typed.blink = self.now(); self.sheet.jump(0.0);
         self.dialog = Some(d); self.dialog_open = true;
+    }
+    fn rename(&mut self) {
+        let (name, Some(old)) = (self.typed.text.trim().to_string(), self.open.clone()) else { return };
+        if name.is_empty() { return }
+        if name == *old { return self.close_dialog() }
+        if self.list(&name).is_some() { self.dialog = Some(Dialog::Rename("There is already a playlist with that name.")); return }
+        if let Some(p) = self.lib.playlists.iter_mut().find(|p| p.name == *old) { p.name = name.clone() }
+        self.open = Some(name.as_str().into());
+        self.persist(); self.close_dialog();
+    }
+    fn backup(&mut self, save: bool, file: &std::path::Path) {
+        if save {
+            let saved = std::fs::write(file, store::export(&self.lib)).is_ok();
+            return self.say(if saved { "Backup saved" } else { "Couldn't save the backup" })
+        }
+        let some = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+        match std::fs::read(file).ok().and_then(|text| store::merge(&mut self.lib, &text)) {
+            Some((0, 0)) => self.say("Everything in that backup is already here"),
+            Some((songs, lists)) => { self.persist(); self.say(if lists == 0 { format!("Added {}", some(songs, "song")) } else { format!("Added {} and {}", some(songs, "song"), some(lists, "playlist")) }) }
+            None => self.say("That file is not an Icetify backup"),
+        }
     }
     pub fn close_dialog(&mut self) { self.dialog_open = false; self.ui.focus = 0 }
     fn add_to(&mut self, name: &str, t: Arc<Track>) {
@@ -407,9 +576,28 @@ impl App {
             Act::Go(tab) => self.go(tab, None),
             Act::OpenList(name) => self.go(Tab::Playlist, Some(name)),
             Act::Genre(i) => { self.genre = i; self.find() }
-            Act::Clear => { self.search.set(""); self.search_run += 1; self.typing = None; self.ui.focus = SEARCH; self.status = Status::Ready; if self.tab == Tab::Browse { self.find() } else { self.touch() } }
+            Act::Clear => { self.search.set(""); self.search_run += 1; self.typing = None; self.ui.focus = SEARCH; self.status = Status::Ready; if self.browsing() { self.find() } else { self.touch() } }
             Act::Retry => self.find(),
-            Act::Row(i) => { let list = self.shown(); if i < list.len() { self.play(list, i, None) } }
+            // Lists play in their order; anything else is followed by songs someone might like
+            Act::Row(i) => {
+                let list = self.shown();
+                let alone = self.lib.autoplay && (self.browsing() || self.tab == Tab::Recent);
+                if alone { if let Some(t) = list.get(i) { self.single(t.clone()) } } else if i < list.len() { self.play(list, i, None) }
+            }
+            Act::OpenMix(i) => if let Some(name) = self.taste.home.mixes.get(i).map(|m| m.name.as_str().into()) { self.go(Tab::Mix, Some(name)) },
+            Act::PlayMix(i) => if let Some(list) = self.taste.home.mixes.get(i).map(|m| m.tracks.clone()) { self.play(list, 0, Some(false)) },
+            Act::KeepMix => if let Some(m) = self.mix() { let p = Playlist { name: m.name.clone(), art: String::new(), tracks: m.tracks.clone() }; self.add_list(p); self.say("Saved to your playlists") },
+            Act::Shelf(by) => { let (to, now) = ((self.shelf.goal + by).clamp(0.0, self.shelf.max), self.now()); self.shelf.glide(to, 0.45, now) }
+            Act::NotForMe => if let Some(Dialog::Menu(t)) = &self.dialog {
+                let t = t.clone();
+                self.taste.dislike(&t, taste::clock()); self.taste.save();
+                if self.hearing.as_ref().is_some_and(|h| h.id == t.id) { self.hearing = None }
+                // It also leaves what is about to play
+                let i = self.lib.index;
+                let mut n = 0;
+                self.lib.queue.retain(|q| { n += 1; n <= i + 1 || q.id != t.id });
+                self.close_dialog(); self.persist(); self.say("Got it, you won't get that one again");
+            },
             Act::PlayAll => { let list = self.shown(); self.play(list, 0, Some(false)) }
             Act::ShuffleAll => { let list = self.shown(); let i = random(list.len()); self.play(list, i, Some(true)) }
             Act::Heart(t) => {
@@ -453,13 +641,20 @@ impl App {
             Act::Custom => { let e = &mut self.lib.equalizer; e.bands = e.own; e.on = true; self.tune(); self.persist() }
             Act::Menu(t) => self.show(Dialog::Menu(t)),
             Act::CloseDialog => self.close_dialog(),
-            Act::DeleteList => { let open = self.open.clone(); self.lib.playlists.retain(|p| Some(p.name.as_str()) != open.as_deref()); self.persist(); self.close_dialog(); self.go(Tab::Browse, None) }
+            Act::DeleteList => { let open = self.open.clone(); self.lib.playlists.retain(|p| Some(p.name.as_str()) != open.as_deref()); self.persist(); self.close_dialog(); self.go(Tab::Home, None) }
             Act::Import => if let Some(Dialog::Import { busy, .. }) = &mut self.dialog {
                 let link = self.typed.text.trim().to_string();
                 if *busy || link.is_empty() { return }
                 if is_link(&link) { *busy = true; self.work(move || Msg::Imported(net::import(&link))) }
                 else { self.add_list(Playlist { name: link, ..Default::default() }) }
             },
+            Act::Autoplay => { self.lib.autoplay = !self.lib.autoplay; self.persist() }
+            Act::Even => { self.lib.even = !self.lib.even; self.set_loudness(); self.persist() }
+            Act::RenameDialog => if let Some(name) = self.open.clone() { self.show(Dialog::Rename("")); self.ui.focus = TYPED; self.typed.set(&name); self.typed.anchor = 0 },
+            Act::Rename => self.rename(),
+            Act::Export | Act::Restore => self.window.push(act),
+            Act::Update => if let Some((_, page)) = &self.newer { net::open_page(page) },
+            Act::Radio => if let Some(Dialog::Menu(t)) = &self.dialog { let t = t.clone(); self.close_dialog(); self.radio(t) },
             Act::PlayNext | Act::AddToQueue | Act::MoreFrom | Act::AddTo(_) | Act::Create => {
                 let Some(Dialog::Menu(t)) = &self.dialog else { return };
                 let t = t.clone();
@@ -499,6 +694,7 @@ impl App {
                 if clicks == 2 { let (a, b) = (f.stop(false, true), f.stop(true, true)); f.anchor = a; f.caret = a + f.text[a..b].trim_end().len() }
                 if clicks > 2 { f.anchor = 0; f.caret = f.text.len() }
             }
+            Act::Row(_) | Act::QueueRow(_) => if let Some(l) = self.lift(&act) { self.drag = Drag::Lift(l) },
             _ => {}
         }
         true
@@ -518,15 +714,19 @@ impl App {
             Drag::Volume(x, w) => self.set_volume(((m.x - x) / w) as f64),
             Drag::Thumb(a, y, at, ratio) => self.scroll(a).jump(at + (m.y - y) / ratio),
             Drag::Select(_) => self.point(true),
+            Drag::Lift(_) => self.carry(),
             Drag::Band(n, top, h) => { let db = eq::LOUD * (1.0 - 2.0 * ((m.y - top) / h) as f64); self.set_band(n, if db.abs() < 0.7 { 0.0 } else { db }) }
             _ => {}
         }
     }
     fn set_volume(&mut self, v: f64) {
         self.lib.volume = (v.clamp(0.0, 1.0) * 100.0).round() / 100.0;
-        if let Some(p) = &self.player { p.volume(self.lib.volume) }
+        self.set_loudness();
         self.save_at = Some(self.now() + 0.4);
     }
+    /// The volume someone chose, less what makes a loud song as loud as the others.
+    pub fn gain(&self) -> f64 { match self.current() { Some(t) if self.lib.even => net::gain(&t.id), _ => 1.0 } }
+    fn set_loudness(&self) { if let Some(p) = &self.player { p.volume(self.lib.volume * self.gain()) } }
     fn set_band(&mut self, n: usize, db: f64) {
         let e = &mut self.lib.equalizer;
         e.bands[n] = (db.clamp(-eq::LOUD, eq::LOUD) * 2.0).round() / 2.0;
@@ -545,7 +745,15 @@ impl App {
                 self.swiped = (by, self.now());
                 if by.abs() > self.art_width / 4.0 { if by < 0.0 { self.next(true) } else { self.previous() } }
             }
-            Drag::None => if let Some((id, act)) = self.top() { if id == down { self.act(act) } },
+            Drag::Lift(l) if l.live => {
+                // It glides from where it was let go to its place
+                let y = self.ui.mouse.y - l.grab - if l.queue { self.tops.1 } else { self.tops.0 };
+                let now = self.now();
+                self.sync();
+                if l.queue { self.queue.settle(l.at, y, now) } else { self.tracks.settle(l.at, y, now) }
+                self.persist();
+            }
+            Drag::None | Drag::Lift(_) => if let Some((id, act)) = self.top() { if id == down { self.act(act) } },
             _ => {}
         }
     }
@@ -576,7 +784,7 @@ impl App {
         }
         if key == Key::Tab { return self.step_focus(!shift) }
         if self.typing_in().is_some() {
-            if key == Key::Enter { return match self.dialog { Some(Dialog::Import { .. }) => self.act(Act::Import), Some(Dialog::Menu(_)) if self.dialog_open => self.act(Act::Create), _ => {} } }
+            if key == Key::Enter { return match self.dialog { Some(Dialog::Import { .. }) => self.act(Act::Import), Some(Dialog::Rename(_)) if self.dialog_open => self.act(Act::Rename), Some(Dialog::Menu(_)) if self.dialog_open => self.act(Act::Create), _ => {} } }
             let Some(f) = self.typing_in() else { return };
             f.blink = now;
             let before = f.text.len();
@@ -603,6 +811,15 @@ impl App {
                 Act::Seek(..) if side != 0.0 && !ctrl => { let to = (self.position() + side * 5.0).clamp(0.0, self.duration); if self.loaded.is_some() { self.seek(to) } return }
                 Act::Volume(..) if side != 0.0 && !ctrl => { let to = self.lib.volume + side as f64 * 0.05; return self.set_volume(to) }
                 Act::Band(n, ..) if side != 0.0 && !ctrl => { let to = self.lib.equalizer.bands[n] + side as f64; return self.set_band(n, to) }
+                Act::Row(_) | Act::QueueRow(_) if ctrl && (key == Key::Up || key == Key::Down) => {
+                    let Some(l) = self.lift(&act) else { return };
+                    let list = if l.queue { self.lib.queue.clone() } else { self.shown() };
+                    let to = if key == Key::Up { l.at.checked_sub(1) } else { Some(l.at + 1).filter(|n| *n < list.len()) };
+                    let Some(to) = to else { return };
+                    self.shift(l.queue, l.at, to); self.persist();
+                    self.ui.focus = id("row", (l.queue, to, list[l.at].id.as_str()));
+                    return
+                }
                 Act::Seek(..) | Act::Volume(..) | Act::Band(..) | Act::Swipe => {}
                 _ if key == Key::Enter || key == Key::Space => return self.act(act),
                 _ => {}

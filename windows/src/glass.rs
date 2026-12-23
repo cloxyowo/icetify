@@ -2,23 +2,44 @@
 #![allow(deprecated)] // gradient_shader: the new module only wraps the same calls
 use crate::{anim::mix, ui::*};
 use skia_safe::{canvas::SaveLayerRec, color_filters, gradient_shader as gradient, image_filters as filters, runtime_effect::RuntimeShaderBuilder, BlurStyle,
-    Canvas, ClipOp, Color, Color4f, FilterMode, Image, ImageFilter, ImageInfo, MaskFilter, Paint, PaintStyle, Path, PathBuilder, Point, Rect, RuntimeEffect,
+    Canvas, ClipOp, Color, Color4f, FilterMode, Image, ImageFilter, ImageInfo, MaskFilter, Matrix, Paint, PaintStyle, Path, PathBuilder, Point, Rect, RuntimeEffect,
     SamplingOptions, Shader, TileMode};
 
-/// Bends whatever is behind the edges, like the LENS shader on Android.
-const LENS: &str = "uniform shader content; uniform float2 corner; uniform float2 size; uniform float radius; uniform float edge; uniform float amount;
-half4 main(float2 p) {
-    float2 half_ = size / 2; float2 c = p - corner - half_; float2 q = abs(c) - half_ + radius;
+/// How deep a point lies in a rounded rectangle, and which way is out.
+macro_rules! shape { ($rest:expr) => { concat!("uniform float2 corner; uniform float2 size; uniform float radius; uniform float edge;
+float3 shape(float2 p) {
+    float2 h = size / 2; float2 c = p - corner - h; float2 q = abs(c) - h + radius;
     bool round_ = q.x > 0 && q.y > 0; float far = round_ ? length(q) : max(q.x, q.y);
-    float t = clamp(1 + (far - radius) / edge, 0, 1);
-    float2 n = round_ ? q / max(far, .001) : q.x > q.y ? float2(1, 0) : float2(0, 1);
-    return content.eval(p - n * sign(c) * t * t * amount);
-}";
+    return float3((round_ ? q / max(far, .001) : q.x > q.y ? float2(1, 0) : float2(0, 1)) * sign(c), radius - far);
+}
+", $rest) } }
+/// Clear in the middle. The rim shows what lies further in, mirrored, and pulls the colours apart like a thick piece of glass.
+const LENS: &str = shape!("uniform shader content; uniform float amount; uniform float split;
+half4 main(float2 p) {
+    float3 s = shape(p); float t = clamp(1 - s.z / edge, 0, 1);
+    float2 by = s.xy * t * t * amount;
+    half4 g = content.eval(p - by);
+    if (t <= 0) return g;
+    half4 a = content.eval(p - by * (1 + split)); half4 b = content.eval(p - by * (1 + split * .5));
+    half4 d = content.eval(p - by * (1 - split * .5)); half4 e = content.eval(p - by * (1 - split));
+    return half4((a.r + b.r) / 2, (b.g + g.g + d.g) / 3, (d.b + e.b) / 2, g.a);
+}");
+/// Keeps the rim free of what is drawn over the rest, so it stays clear while the middle is blurred.
+const MIDDLE: &str = shape!("uniform shader content; half4 main(float2 p) { return content.eval(p) * smoothstep(edge * .35, edge, shape(p).z); }");
+/// The light in the glass: a thin bright rim, and a soft glow inside that is strongest at the lower right.
+const SHEEN: &str = shape!("uniform float light; uniform float line;
+half4 main(float2 p) {
+    float3 s = shape(p); float2 n = s.xy;
+    float t = clamp(1 - s.z / edge, 0, 1);
+    float glow = t * t * (.16 + .14 * n.x + .12 * n.y + .07 * abs(n.x));
+    float rim = (1 - smoothstep(line * .6, line * 1.5, s.z)) * clamp(.42 + .22 * n.x + .18 * n.y + .26 * abs(n.y), 0, 1);
+    return half4(half(clamp(glow + rim, 0, 1) * light));
+}");
 
-/// Blurring is only worth it where songs lie below; elsewhere the colours are enough.
+/// Blurring is only worth it where songs lie below; elsewhere the glass is simply clear.
 #[derive(Clone, Copy, PartialEq)]
-pub enum Look { Vivid, Bent, Soft }
-pub struct Glass { lens: RuntimeEffect }
+pub enum Look { Clear, Bent, Soft, Card }
+pub struct Glass { lens: RuntimeEffect, middle: RuntimeEffect, sheen: RuntimeEffect }
 fn colors(stops: impl Iterator<Item = (f32, Color4f)>) -> (Vec<Color>, Vec<f32>) { stops.map(|(at, c)| (c.to_color(), at)).unzip() }
 pub fn down(r: Rect, stops: impl Iterator<Item = (f32, Color4f)>) -> Option<Shader> {
     let (c, p) = colors(stops);
@@ -46,24 +67,20 @@ pub fn shadow(c: &Canvas, r: Rect, radius: f32, down: f32, blur: f32, alpha: f32
 }
 
 impl Glass {
-    pub fn new() -> Glass { Glass { lens: RuntimeEffect::make_for_shader(LENS, None).expect("lens") } }
-
-    fn behind(&self, r: Rect, radius: f32) -> Option<ImageFilter> {
-        let blur = filters::blur((9.0, 9.0), TileMode::Mirror, None, filters::CropRect::from(r.with_outset((30.0, 30.0))))?;
-        let vivid = filters::color_filter(vivid(1.4), blur, None)?;
-        let mut b = RuntimeShaderBuilder::new(self.lens.clone());
-        for (name, v) in [("corner", &[r.left, r.top][..]), ("size", &[r.width(), r.height()]), ("radius", &[radius.min(r.height() / 2.0)]), ("edge", &[22.0]), ("amount", &[26.0])] {
-            b.set_uniform_float(name, v).ok()?;
-        }
-        filters::runtime_shader(&b, "content", vivid)
+    pub fn new() -> Glass {
+        let make = |code: &str| RuntimeEffect::make_for_shader(code, None).expect("glass");
+        Glass { lens: make(LENS), middle: make(MIDDLE), sheen: make(SHEEN) }
     }
-    /// What the picture below looks like through the glass; alpha is for glass that is fading in.
-    pub fn blur(&self, c: &Canvas, r: Rect, radius: f32, look: Look, alpha: f32) {
-        let filter = match look {
-            Look::Vivid => filters::color_filter(vivid(1.4), None, None),
-            Look::Bent => self.behind(r, radius),
-            Look::Soft => filters::blur((14.0, 14.0), TileMode::Mirror, None, None).and_then(|b| filters::color_filter(vivid(1.4), b, None)),
-        };
+    fn build(effect: &RuntimeEffect, r: Rect, radius: f32, edge: f32, more: &[(&str, f32)]) -> Option<RuntimeShaderBuilder> {
+        let mut b = RuntimeShaderBuilder::new(effect.clone());
+        b.set_uniform_float("corner", &[r.left, r.top]).ok()?;
+        b.set_uniform_float("size", &[r.width(), r.height()]).ok()?;
+        b.set_uniform_float("radius", &[radius.min(r.height() / 2.0).min(r.width() / 2.0)]).ok()?;
+        b.set_uniform_float("edge", &[edge]).ok()?;
+        for (name, v) in more { b.set_uniform_float(name, &[*v]).ok()? }
+        Some(b)
+    }
+    fn through(c: &Canvas, r: Rect, radius: f32, filter: Option<ImageFilter>, alpha: f32) {
         let Some(filter) = filter else { return };
         let n = c.save();
         c.clip_rrect(round(r, radius), None, true);
@@ -72,18 +89,45 @@ impl Glass {
         c.save_layer(&SaveLayerRec::default().bounds(&r).backdrop(&filter).paint(&p));
         c.restore_to_count(n);
     }
-    pub fn pane(&self, c: &Canvas, r: Rect, radius: f32) {
-        shadow(c, r, radius, 18.0, 50.0, 0.25);
-        c.draw_rrect(round(r, radius), &fill(Color4f::new(16.0 / 255.0, 24.0 / 255.0, 40.0 / 255.0, 0.2)));
-        let mut p = fill(WHITE);
-        p.set_shader(down(r, [(0.0, white(0.18)), (1.0, white(0.03))].into_iter())).set_dither(true);
-        c.draw_rrect(round(r, radius), &p);
-        self.rim(c, r, radius);
+    /// Bends what is behind the rim: `edge` is how wide the rim is, `amount` how far it reaches inwards.
+    pub fn bend(&self, c: &Canvas, r: Rect, radius: f32, edge: f32, amount: f32, split: f32, alpha: f32) {
+        Self::through(c, r, radius, Self::build(&self.lens, r, radius, edge, &[("amount", amount), ("split", split)]).and_then(|b| filters::runtime_shader(&b, "content", None)), alpha);
     }
-    pub fn rim(&self, c: &Canvas, r: Rect, radius: f32) {
+    /// What the picture below looks like through the glass; alpha is for glass that is fading in.
+    pub fn blur(&self, c: &Canvas, r: Rect, radius: f32, look: Look, alpha: f32) {
+        let (edge, soft) = match look { Look::Clear => return, Look::Bent => (20.0, 8.0), Look::Soft => (26.0, 14.0), Look::Card => (13.0, 9.0) };
+        self.bend(c, r, radius, edge, edge * 1.25, 0.2, alpha);
+        let blurred = filters::blur((soft, soft), TileMode::Mirror, None, filters::CropRect::from(r.with_outset((30.0, 30.0))));
+        Self::through(c, r, radius, Self::build(&self.middle, r, radius, edge, &[]).and_then(|b| filters::runtime_shader(&b, "content", blurred)), alpha);
+    }
+    /// A light panel. Nothing scrolls below it, so it only gathers the colours behind it.
+    pub fn pane(&self, c: &Canvas, r: Rect, radius: f32) {
+        shadow(c, r, radius, 16.0, 44.0, 0.25);
         let mut p = fill(WHITE);
-        p.set_shader(across(r, [(0.0, white(0.55)), (0.45, white(0.06)), (1.0, white(0.25))].into_iter())).set_style(PaintStyle::Stroke).set_stroke_width(1.0);
-        c.draw_rrect(round(r.with_inset((0.5, 0.5)), radius - 0.5), &p);
+        p.set_shader(down(r, [(0.0, white(0.2)), (0.35, white(0.1)), (1.0, white(0.05))].into_iter())).set_dither(true);
+        c.draw_rrect(round(r, radius), &p);
+        self.sheen(c, r, radius, 30.0, 0.55);
+    }
+    /// Dark glass for bars that songs pass under.
+    pub fn dark(&self, c: &Canvas, r: Rect, radius: f32) {
+        shadow(c, r, radius, 16.0, 44.0, 0.3);
+        c.draw_rrect(round(r, radius), &fill(Color4f { a: 0.45, ..COAL }));
+        self.sheen(c, r, radius, 26.0, 0.7);
+    }
+    pub fn sheen(&self, c: &Canvas, r: Rect, radius: f32, edge: f32, light: f32) { self.light(c, r, radius, edge, light, 1.0) }
+    fn light(&self, c: &Canvas, r: Rect, radius: f32, edge: f32, light: f32, line: f32) {
+        let Some(shader) = Self::build(&self.sheen, r, radius, edge, &[("light", light), ("line", line)]).and_then(|b| b.make_shader(&Matrix::default())) else { return };
+        let mut p = fill(WHITE);
+        p.set_shader(shader).set_dither(true);
+        c.draw_rrect(round(r, radius), &p);
+    }
+    /// A clear, thick piece of glass that lies over the chosen row. What is on the row stays sharp, only the rim bends.
+    pub fn drop(&self, c: &Canvas, r: Rect, radius: f32, alpha: f32) {
+        let h = r.height().min(r.width());
+        shadow(c, r, radius, h * 0.03, h * 0.1, 0.15 * alpha);
+        c.draw_rrect(round(r, radius), &fill(white(0.08 * alpha)));
+        self.bend(c, r, radius, h * 0.146, h * 0.13, 0.1, alpha);
+        self.light(c, r, radius, h * 0.2, alpha, (h * 0.0055).max(1.0));
     }
 }
 
@@ -179,4 +223,33 @@ pub fn logo(c: &Canvas, r: Rect) {
     let edges = "M212,196 L322,256 L212,316Z M206,126 L212,196 L158,166 M158,346 L212,316 L206,386 M430,241 L322,256 L430,271 M318,184 L212,196 M318,184 L322,256 M318,328 L212,316 M318,328 L322,256 M158,256 L212,196 M158,256 L212,316";
     if let Some(p) = Path::from_svg(edges) { c.draw_path(&p, &stroke(white(0.55), 2.5)); }
     c.restore_to_count(n);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Draws the scene the glass is modelled on, to compare by eye: ICETIFY_PICTURE=<file.png> cargo test glass
+    #[test]
+    fn the_rim_bends_and_the_middle_stays_clear() {
+        let mut s = skia_safe::surfaces::raster_n32_premul((1600, 900)).unwrap();
+        let c = s.canvas();
+        let all = at(0.0, 0.0, 1600.0, 900.0);
+        let mut p = fill(WHITE);
+        p.set_shader(gradient::linear((Point::new(0.0, 300.0), Point::new(1600.0, 700.0)), &[rgb(0xBCC6C7).to_color(), rgb(0x9AA4A6).to_color(), rgb(0x6E7880).to_color()][..], None, TileMode::Clamp, None, None));
+        c.draw_rect(all, &p);
+        for i in 0..8 { let d = 178.0 + 241.0 * i as f32; c.draw_rect(at(d, 0.0, 2.0, 900.0), &fill(black(0.05))); c.draw_rect(at(0.0, d - 64.0 - 28.0 * i as f32, 1600.0, 2.0), &fill(black(0.05))); }
+        let g = Glass::new();
+        let bar = at(277.0, 330.0, 1054.0, 243.0);
+        c.draw_rrect(round(bar, bar.height() / 2.0), &fill(COAL));
+        c.draw_rect(at(690.0, 380.0, 20.0, 140.0), &fill(WHITE));
+        g.drop(c, at(595.0, 281.0, 409.0, 343.0), 130.0, 1.0);
+        let image = s.image_snapshot();
+        if let Some(file) = std::env::var_os("ICETIFY_PICTURE") { std::fs::write(file, image.encode(None, skia_safe::EncodedImageFormat::PNG, None).unwrap().as_bytes()).unwrap() }
+        let map = s.peek_pixels().unwrap();
+        let light = |x, y| { let c = map.get_color((x, y)); (c.r() as i32 + c.g() as i32 + c.b() as i32) / 3 };
+        assert!(light(800, 450) < 45 && light(700, 450) == 255 && light(712, 450) < 45, "the middle is clear");
+        assert!(light(800, 300) > 120, "the surroundings shine in above the bar");
+        assert!(light(640, 330) < 80, "the corner shows what lies further in");
+        assert!((640..700).any(|x| { let c = map.get_color((x, 312)); c.b() as i32 - c.r() as i32 > 40 }), "blue edges");
+    }
 }

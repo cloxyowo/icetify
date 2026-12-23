@@ -1,11 +1,15 @@
 //! The main screen: sidebar, song list, playing song with its queue, and the player bar.
-use crate::{anim::*, app::*, glass::{self, across}, store::Track, ui::*};
+use crate::{anim::*, app::*, glass::{self, across}, store::Track, taste::Mix, ui::*};
 use skia_safe::{canvas::SrcRectConstraint, image_filters, Canvas, Color4f, Contains, FilterMode, Image, ImageInfo, MipmapMode, Paint, PaintCap, PaintStyle, Point, Rect,
     SamplingOptions, TileMode};
 use std::{sync::Arc, time::Duration};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind { List, Queue, Gone }
+/// Where the playlists begin below their heading.
+const LISTS: f32 = 32.0;
+/// How round the rows in the sidebar are.
+const ROW: f32 = 18.0;
 const BOLD: Type = font(14.0, 700);
 const SEMI: Type = font(14.0, 600);
 const SMALL: Type = font(13.0, 400);
@@ -13,6 +17,13 @@ const TIME: Type = font(12.0, 400).digits();
 fn sharp() -> SamplingOptions { SamplingOptions::new(FilterMode::Linear, MipmapMode::Linear) }
 fn place() -> [(f32, Color4f); 2] { [(0.0, rgb(0x4FA8E8)), (1.0, rgb(0x7B5CE0))] }
 pub fn clock(s: f64) -> String { let s = s.max(0.0) as u64; format!("{}:{:02}", s / 60, s % 60) }
+fn hour() -> u16 { unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }.wHour }
+/// Four different covers from a mix.
+fn covers_of(m: &Mix) -> Vec<String> {
+    let mut all: Vec<String> = vec![];
+    for t in &m.tracks { if !t.art.is_empty() && !all.contains(&t.art) { all.push(t.art.clone()) } if all.len() == 4 { break } }
+    all
+}
 fn songs(n: usize) -> String { format!("{n} {}", if n == 1 { "song" } else { "songs" }) }
 
 /// One set of equalizer bars.
@@ -57,8 +68,10 @@ impl Title {
 impl App {
     pub fn draw(&mut self, c: &Canvas, w: f32, h: f32) {
         let now = self.ui.now;
+        self.carry(); // needs the areas of the last picture
         self.ui.begin(now, w, h);
         self.images.now = now;
+        if matches!(self.drag, Drag::Lift(l) if l.live) { self.ui.busy = true }
         self.beats.clear(); self.moving.clear(); self.lit = None;
         self.bar_top = if self.current().is_some() { h - 110.0 } else { h };
         self.sync();
@@ -106,8 +119,8 @@ impl App {
         faded(c, r.with_outset((90.0, 90.0)), seen, || self.aside(c, r, h));
         let r = at(x, h - 110.0 + 130.0 * (1.0 - slid), w - 14.0 - x, 96.0);
         // Glass has to see what lies below, so it fades on its own
-        let under = self.view.max - self.view.pos + 24.0 > 0.0 && self.tracks.total() > h - 330.0;
-        self.ui.glass.blur(c, r, 32.0, if under { glass::Look::Bent } else { glass::Look::Vivid }, seen);
+        let under = self.tops.0 + self.tracks.total() > r.top || self.tracks.all.is_empty();
+        self.ui.glass.blur(c, r, 32.0, if under { glass::Look::Bent } else { glass::Look::Clear }, seen);
         faded(c, r.with_outset((90.0, 90.0)), seen, || self.footer(c, r, narrow));
     }
 
@@ -116,8 +129,10 @@ impl App {
         self.ui.glass.pane(c, r, 28.0);
         self.ui.wall(r);
         self.brand(c, r.left + 18.0, 59.5);
-        let area = at(r.left + 14.0, 111.0, r.width() - 28.0, r.bottom - 65.0 - 111.0);
-        let long = 168.0 + self.lists.total();
+        let newer = self.newer.as_ref().map(|n| n.0.clone());
+        self.tabs(c, at(r.left + 14.0, 106.0, r.width() - 28.0, 176.0));
+        let area = at(r.left + 14.0, 298.0, r.width() - 28.0, r.bottom - 65.0 - 298.0 - if newer.is_some() { 42.0 } else { 0.0 });
+        let long = LISTS + self.lists.total();
         let mut places = std::mem::take(&mut self.places);
         self.ui.busy |= places.step(long - area.height(), self.ui.now, self.ui.calm);
         let (w, y) = (area.width() - if places.max > 0.0 { 8.0 } else { 0.0 }, area.top - places.pos);
@@ -129,23 +144,16 @@ impl App {
 
         let searching = self.searching();
         let lists = std::mem::replace(&mut self.lists, Rows::new(52.0));
-        let target = if searching { None } else if self.tab != Tab::Playlist { Some((y + 42.0 * self.tab as u8 as f32, 42.0)) }
-            else { lists.all.iter().find(|p| Some(&p.item) == self.open.as_ref()).map(|p| (y + 168.0 + p.y, 52.0)) };
-        self.drop(c, area.left, w, target, y);
-        for (i, (tab, icon)) in [(Tab::Browse, Icon::Home), (Tab::Favorites, Icon::Heart), (Tab::Recent, Icon::Clock)].into_iter().enumerate() {
-            let r = at(area.left, y + 42.0 * i as f32, w, 42.0);
-            self.tab_button(c, r, !searching && self.tab == tab, Act::Go(tab), |app, color| {
-                app.ui.icon(c, icon, r.left + 24.0, r.top + 21.0, 20.0, color);
-                app.ui.text(tab.name(), SEMI).draw(c, r.left + 46.0, r.top + 11.5, color);
-            });
-        }
-        self.ui.text("Playlists", font(12.0, 700)).draw(c, area.left + 12.0, y + 144.0, DIM);
-        self.ui.button(c, id("plus", 0), Icon::Plus, area.left + w - 22.0, y + 151.0, 32.0, 20.0, (DIM, WHITE), Act::ImportDialog, "New playlist or import");
-        if lists.all.is_empty() { self.ui.cut("Press + to add one", font(13.0, 400), w - 24.0).draw(c, area.left + 12.0, y + 174.0, white(0.45)) }
+        let target = if searching || self.tab != Tab::Playlist { None } else { lists.all.iter().find(|p| Some(&p.item) == self.open.as_ref()).map(|p| (y + LISTS + p.y, 52.0)) };
+        // Below the covers, or it would smear them along its rim
+        if let Some((r, seen)) = self.drop(1, area.left, w, target, y) { self.ui.glass.drop(c, r, ROW, seen) }
+        self.ui.text("Playlists", font(12.0, 700)).draw(c, area.left + 12.0, y + 8.0, DIM);
+        self.ui.button(c, id("plus", 0), Icon::Plus, area.left + w - 22.0, y + 15.0, 32.0, 20.0, (DIM, WHITE), Act::ImportDialog, "New playlist or import");
+        if lists.all.is_empty() { self.ui.cut("Press + to add one", font(13.0, 400), w - 24.0).draw(c, area.left + 12.0, y + 38.0, white(0.45)) }
         let (now, calm) = (self.ui.now, self.ui.calm);
         for (name, p) in lists.leaving.iter().map(|l| (&l.0, Pose { y: l.1, ..leaving(l.2, now) })).chain(lists.all.iter().map(|l| (&l.item, l.pose(now, calm)))) {
             self.ui.busy |= p.busy;
-            let r = at(area.left, y + 168.0 + p.y, w, 52.0);
+            let r = at(area.left, y + LISTS + p.y, w, 52.0);
             if r.bottom < area.top || r.top > area.bottom { continue }
             let (cover, count) = self.list(name).map(|l| (l.cover().to_string(), songs(l.tracks.len()))).unwrap_or_default();
             let on = !searching && self.tab == Tab::Playlist && self.open.as_ref() == Some(name);
@@ -165,33 +173,49 @@ impl App {
             app.ui.icon(c, Icon::Gear, r.left + 24.0, r.top + 21.0, 20.0, color);
             app.ui.text("Settings", SEMI).draw(c, r.left + 46.0, r.top + 11.5, color);
         });
+        if let Some(version) = newer {
+            let r = r.with_offset((0.0, -42.0));
+            self.tab_button(c, r, false, Act::Update, |app, _| {
+                app.ui.icon(c, Icon::Get, r.left + 24.0, r.top + 21.0, 20.0, ICE);
+                app.ui.cut(&format!("Get {version}"), SEMI, r.width() - 56.0).draw(c, r.left + 46.0, r.top + 11.5, ICE);
+            });
+        }
     }
     fn tab_button(&mut self, c: &Canvas, r: Rect, on: bool, act: Act, draw: impl FnOnce(&mut App, Color4f)) {
         let i = id("tab", format!("{act:?}"));
         let (over, s, lit) = (self.ui.hover(i), self.ui.press(i, 0.92), self.ui.fade(id("lit", i), on as u8 as f32, 0.25));
         scaled(c, s, r.center(), || {
-            if over > 0.0 { c.draw_rrect(round(r, 22.0), &fill(white(0.07 * over * (1.0 - lit)))); }
+            if over > 0.0 { c.draw_rrect(round(r, ROW), &fill(white(0.07 * over * (1.0 - lit)))); }
             draw(self, blend(DIM, WHITE, over.max(lit)));
         });
-        self.ui.outline(c, i, r.with_inset((2.0, 2.0)), 20.0);
+        self.ui.outline(c, i, r.with_inset((2.0, 2.0)), ROW - 2.0);
         self.ui.hit(r, i, act, "");
     }
-    /// The edge that leads the way is quicker, so the drop stretches while it travels.
-    fn drop(&mut self, c: &Canvas, x: f32, w: f32, target: Option<(f32, f32)>, scroll: f32) {
-        let seen = self.ui.fade(id("drop", 0), target.is_some() as u8 as f32, 0.25);
-        let (a, b) = (id("drop", 1), id("drop", 2));
-        let Some((top, tall)) = target.map(|t| (t.0 - scroll, t.1)) else { self.ui.forget(a); self.ui.forget(b); return };
-        if self.dropped.0 != top { self.dropped = (top, top > self.dropped.0) }
-        let downwards = self.dropped.1;
+    /// Where the drop of glass for the chosen row is, and how much of it shows. There is one for the tabs and one for the playlists.
+    /// The edge that leads the way is quicker, so it stretches while it travels.
+    fn drop(&mut self, n: usize, x: f32, w: f32, target: Option<(f32, f32)>, scroll: f32) -> Option<(Rect, f32)> {
+        let seen = self.ui.fade(id("drop", n * 3), target.is_some() as u8 as f32, 0.25);
+        let (a, b) = (id("drop", n * 3 + 1), id("drop", n * 3 + 2));
+        let Some((top, tall)) = target.map(|t| (t.0 - scroll, t.1)) else { self.ui.forget(a); self.ui.forget(b); return None };
+        if self.dropped[n].0 != top { self.dropped[n] = (top, top > self.dropped[n].0) }
+        let downwards = self.dropped[n].1;
         let (y1, y2) = (self.ui.spring(a, top, if downwards { SLOW } else { FAST }), self.ui.spring(b, top + tall, if downwards { FAST } else { SLOW }));
-        let r = at(x, scroll + y1, w, (y2 - y1).max(20.0));
-        c.draw_rrect(round(r, 22.0), &fill(white(0.2 * seen)));
-        let mut p = Paint::default();
-        p.set_anti_alias(true).set_shader(glass::down(at(0.0, r.top, 1.0, 7.0), [(0.0, white(0.22 * seen)), (0.4, white(0.08 * seen)), (1.0, white(0.0))].into_iter()));
-        c.draw_rrect(round(r, 22.0), &p);
-        let mut p = fill(white(0.3 * seen));
-        p.set_style(PaintStyle::Stroke).set_stroke_width(1.0);
-        c.draw_rrect(round(r.with_inset((0.5, 0.5)), 21.5), &p);
+        Some((at(x, scroll + y1, w, (y2 - y1).max(20.0)), seen))
+    }
+    fn tabs(&mut self, c: &Canvas, r: Rect) {
+        const TABS: [(Tab, Icon); 4] = [(Tab::Home, Icon::Home), (Tab::Browse, Icon::Compass), (Tab::Favorites, Icon::Heart), (Tab::Recent, Icon::Clock)];
+        let tab = if self.tab == Tab::Mix { Tab::Home } else { self.tab };
+        let on = if self.searching() { None } else { TABS.iter().position(|t| t.0 == tab) };
+        let tall = r.height() / TABS.len() as f32;
+        let drop = self.drop(0, r.left, r.width(), on.map(|i| (r.top + tall * i as f32, tall)), r.top);
+        for (i, (tab, icon)) in TABS.into_iter().enumerate() {
+            let r = at(r.left, r.top + tall * i as f32, r.width(), tall);
+            self.tab_button(c, r, on == Some(i), Act::Go(tab), |app, color| {
+                app.ui.icon(c, icon, r.left + 24.0, r.center_y(), 20.0, color);
+                app.ui.text(tab.name(), SEMI).draw(c, r.left + 46.0, r.center_y() - 9.5, color);
+            });
+        }
+        if let Some((r, seen)) = drop { self.ui.glass.drop(c, r, ROW, seen) }
     }
     fn brand(&mut self, c: &Canvas, x: f32, y: f32) {
         let i = id("logo", 0);
@@ -231,7 +255,8 @@ impl App {
         let browsing = self.browsing();
         let open = self.ui.fade(id("chips", 0), (self.tab == Tab::Browse && !self.searching()) as u8 as f32, 0.35);
         let (chips, tall) = self.chip_places(w);
-        let head = if browsing { 0.0 } else { self.hero_height(w) };
+        let home = self.tab == Tab::Home && !self.searching();
+        let head = if home { self.home_height(w) } else if browsing { 0.0 } else { self.hero_height(w) };
         let empty = self.tracks.all.is_empty();
         let note = if !empty { 0.0 } else if browsing && self.status == Status::Loading { 630.0 } else if browsing && self.status == Status::Offline { 190.0 } else { 139.0 };
         let long = 104.0 + tall * open + head + self.tracks.total() + note + if playing { 128.0 } else { 24.0 };
@@ -256,18 +281,22 @@ impl App {
                 if open < 0.5 { self.ui.hits.retain(|h| !matches!(h.act, Act::Genre(_))) }
             }
             let mut y = top + tall * open;
-            if head > 0.0 { self.hero(c, m.left, y, w) }
+            if home { self.home(c, m.left, y, w) } else if head > 0.0 { self.hero(c, m.left, y, w) }
             y += head;
+            self.tops.0 = y;
+            let held = match self.drag { Drag::Lift(l) if l.live && !l.queue => Some(l), _ => None };
             let rows = std::mem::replace(&mut self.tracks, Rows::new(70.0));
             let current = self.current().map(|t| t.id.clone());
             for (t, y0, since) in &rows.leaving { let p = leaving(*since, now); self.row(c, t, m.left, y + y0, w, p, false, Kind::Gone, 0) }
             for (i, row) in rows.all.iter().enumerate() {
+                if held.is_some_and(|l| l.at == i) { continue }
                 let far = (y + row.y > h + 90.0 || y + row.y < -160.0) && { let p = row.pose(now, true); !p.busy };
                 if far && (y + row.y > h + 900.0 || y + row.y < -900.0) { continue }
                 let p = row.pose(now, self.ui.calm);
                 if y + p.y > h || y + p.y < -70.0 { continue }
                 self.row(c, &row.item, m.left, y + p.y, w, p, current.as_ref() == Some(&row.item.id), Kind::List, i);
             }
+            if let Some((l, row)) = held.and_then(|l| Some((l, rows.all.get(l.at)?))) { self.held_row(c, &row.item, m.left, w, current.as_ref() == Some(&row.item.id), Kind::List, l) }
             self.tracks = rows;
             self.tracks.gone(now);
             if empty { self.note(c, m.left, y, w, browsing) }
@@ -285,13 +314,98 @@ impl App {
         }
         (out, y + 47.0)
     }
+    /// Cards in the home page's row of mixes: how wide one is, and how wide all are together.
+    fn cards(&self, w: f32) -> (f32, f32) {
+        let fit = ((w - 4.0 + 14.0) / (156.0 + 14.0)).floor().max(2.0);
+        let wide = (w - 4.0 - 14.0 * (fit - 1.0)) / fit;
+        (wide, (wide + 14.0) * self.taste.home.mixes.len() as f32 - 14.0)
+    }
+    fn home_height(&self, w: f32) -> f32 { 74.0 + if self.unknown() { 0.0 } else { 38.0 + self.cards(w).0 + 26.0 } + 50.0 }
+    /// Greeting, mixes and the heading above the picked songs.
+    fn home(&mut self, c: &Canvas, x: f32, y: f32, w: f32) {
+        let new = self.unknown();
+        let hello = match hour() { 5..=11 => "Good morning", 12..=17 => "Good afternoon", _ => "Good evening" };
+        self.ui.text(hello, font(34.0, 800).spaced(-0.8)).draw(c, x + 2.0, y, WHITE);
+        let note = if !new { "Picked for you from what you play and love" } else if self.lib.favorites.is_empty() && self.lib.recent.len() < 3 { "Play and heart some songs, and this page fills up with what you like" } else { "Getting your mixes ready" };
+        self.ui.cut(note, font(14.0, 400), w - 4.0).draw(c, x + 3.0, y + 44.0, DIM);
+        let mut y = y + 74.0;
+        let title = |app: &mut App, text: &str, y: f32| app.ui.text(text, font(19.0, 700).spaced(-0.2)).draw(c, x + 2.0, y + 6.0, WHITE);
+        if !new {
+            title(self, "Made for you", y);
+            let (wide, long) = self.cards(w);
+            let mut shelf = std::mem::take(&mut self.shelf);
+            self.ui.busy |= shelf.step(long - w + 4.0, self.ui.now, self.ui.calm);
+            let (pos, max) = (shelf.pos, shelf.max);
+            self.shelf = shelf;
+            if max > 0.0 {
+                let page = ((w + 10.0) / (wide + 14.0)).floor().max(1.0) * (wide + 14.0);
+                for (i, (icon, by, on, tip)) in [(Icon::Left, -page, pos > 1.0, "Back"), (Icon::Right, page, pos < max - 1.0, "More mixes")].into_iter().enumerate() {
+                    let color = if on { (DIM, WHITE) } else { (white(0.2), white(0.2)) };
+                    self.ui.button(c, id("shelf", i), icon, x + w - 58.0 + 38.0 * i as f32, y + 18.0, 34.0, 24.0, color, Act::Shelf(by), tip);
+                }
+            }
+            y += 38.0;
+            let (row, clip) = (at(x, y, w, wide), self.ui.clip);
+            let n = c.save();
+            c.clip_rect(row.with_outset((2.0, 14.0)), None, true);
+            if self.ui.clip.intersect(row) {
+                let mixes = std::mem::take(&mut self.taste.home.mixes);
+                for (i, m) in mixes.iter().enumerate() {
+                    let r = at(x + 2.0 + (wide + 14.0) * i as f32 - pos, y, wide, wide);
+                    if r.right > row.left && r.left < row.right { self.card(c, r, i, m) }
+                }
+                self.taste.home.mixes = mixes;
+            }
+            c.restore_to_count(n);
+            self.ui.clip = clip;
+            y += wide + 26.0;
+        }
+        title(self, if new { "Popular right now" } else { "You might like" }, y);
+        if !self.tracks.all.is_empty() {
+            let wide = self.ui.pill_width("Play all");
+            self.ui.pill(c, at(x + w - wide - 4.0, y, wide, 37.0), "Play all", false, Act::PlayAll);
+        }
+    }
+    /// A mix: its covers behind a strip of glass with its name.
+    fn card(&mut self, c: &Canvas, r: Rect, i: usize, m: &Mix) {
+        let key = id("card", &m.name);
+        let t = self.ui.run(self.head_at + 0.05 * i as f64, SLIDE);
+        let (over, s) = (self.ui.hover(key), self.ui.press(key, 0.96));
+        self.ui.hit(r, key, Act::OpenMix(i), "");
+        faded(c, r, t.min(1.0), || scaled(c, s * mix(0.92, 1.0, t), r.center(), || {
+            self.collage(c, key, r, 26.0, &covers_of(m));
+            let strip = at(r.left + 7.0, r.bottom - 57.0, r.width() - 14.0, 50.0);
+            self.ui.glass.blur(c, strip, 20.0, glass::Look::Card, 1.0);
+            c.draw_rrect(round(strip, 20.0), &fill(Color4f { a: 0.5, ..COAL }));
+            self.ui.glass.sheen(c, strip, 20.0, 12.0, 0.9);
+            self.ui.cut(&m.name, BOLD, strip.width() - 24.0).draw(c, strip.left + 12.0, strip.top + 8.0, WHITE);
+            self.ui.cut(&m.note, font(12.0, 400), strip.width() - 24.0).draw(c, strip.left + 12.0, strip.top + 26.0, DIM);
+            self.ui.glass.sheen(c, r, 26.0, 16.0, 0.5 + 0.4 * over);
+        }));
+        self.ui.outline(c, key, r.with_inset((2.0, 2.0)), 24.0);
+        let (near, p) = (self.ui.fade(id("near", key), (self.ui.over(key) || self.ui.focused(id("cardplay", key))) as u8 as f32, 0.2), Point::new(r.right - 28.0, r.top + 28.0));
+        if near > 0.0 { c.draw_circle(p, 18.0, &fill(white(near))); }
+        self.ui.button(c, id("cardplay", key), Icon::Play, p.x, p.y, 36.0, 22.0, (Color4f { a: near, ..INK }, Color4f { a: near, ..INK }), Act::PlayMix(i), "Play");
+    }
+    /// Up to four covers in one square.
+    fn collage(&mut self, c: &Canvas, key: u64, r: Rect, radius: f32, urls: &[String]) {
+        if urls.len() < 4 { let url = urls.first().cloned().unwrap_or_default(); return self.art_px(c, key, r, radius, &url, 1.0, self.cover_px()) }
+        let n = c.save();
+        c.clip_rrect(round(r, radius), None, true);
+        let half = r.width() / 2.0;
+        for (i, url) in urls.iter().take(4).enumerate() {
+            self.art_px(c, id("part", (key, i)), at(r.left + half * (i % 2) as f32, r.top + half * (i / 2) as f32, half + 0.5, half + 0.5), 0.0, url, 1.0, 200)
+        }
+        c.restore_to_count(n);
+    }
     fn hero_title(&mut self, w: f32) -> std::rc::Rc<Text> {
-        let name = if self.tab == Tab::Playlist { self.open.clone().unwrap_or_default() } else { self.tab.name().into() };
+        let name = if matches!(self.tab, Tab::Playlist | Tab::Mix) { self.open.clone().unwrap_or_default() } else { self.tab.name().into() };
         self.ui.lines(&name, font(34.0, 800).spaced(-0.8), w - 186.0, 2, 42.5)
     }
     fn hero_buttons(&mut self) -> Vec<(&'static str, Act)> {
         let mut out = vec![];
         if !self.tracks.all.is_empty() { out.push(("Play", Act::PlayAll)); out.push(("Shuffle", Act::ShuffleAll)) }
+        if self.tab == Tab::Mix { out.push(("Save", Act::KeepMix)) }
         out
     }
     fn hero_height(&mut self, w: f32) -> f32 {
@@ -307,6 +421,7 @@ impl App {
         c.translate(r.center()).rotate(-4.0 * (1.0 - t), None).scale((mix(0.8, 1.0, t), mix(0.8, 1.0, t))).translate(-r.center());
         faded(c, r.with_outset((60.0, 60.0)), t.min(1.0), || {
             glass::shadow(c, r, 28.0, 20.0, 44.0, 0.4);
+            if self.tab == Tab::Mix { let arts = self.mix().map(covers_of).unwrap_or_default(); return self.collage(c, id("mix", &self.open), r, 28.0, &arts) }
             let cover = if self.tab == Tab::Playlist { self.open.clone().and_then(|n| self.list(&n).map(|p| p.cover().to_string())).unwrap_or_default() } else { String::new() };
             self.art_px(c, id("hero", &cover), r, 28.0, &cover, 1.0, self.cover_px());
             if self.tab != Tab::Playlist { self.ui.icon(c, if self.tab == Tab::Favorites { Icon::Heart } else { Icon::Clock }, r.center_x(), r.center_y(), 64.0, WHITE) }
@@ -314,7 +429,9 @@ impl App {
         c.restore_to_count(n);
         let t = self.ui.run(self.head_at + 0.06, SLIDE);
         let (title, buttons) = (self.hero_title(w), self.hero_buttons());
-        let count = self.ui.text(&songs(self.tracks.all.len()), font(14.0, 400));
+        let words = songs(self.tracks.all.len());
+        let words = match self.mix() { Some(m) if self.tab == Tab::Mix => format!("{}  ·  {words}", m.note), _ => words };
+        let count = self.ui.cut(&words, font(14.0, 400), w - 186.0);
         let mut y = end - title.h - 37.0 - if buttons.is_empty() && self.tab != Tab::Playlist { 0.0 } else { 37.0 };
         faded(c, at(x, y - 10.0, w, 200.0), t.min(1.0), || {
             let mut x = r.right + 22.0 - 24.0 * (1.0 - t);
@@ -327,8 +444,19 @@ impl App {
                 self.ui.pill(c, at(x, y, wide, 37.0), label, label == "Play", act);
                 x += wide + 8.0;
             }
-            if self.tab == Tab::Playlist { self.ui.button(c, id("trash", 0), Icon::Trash, x + 18.5, y + 18.5, 37.0, 20.0, (DIM, WHITE), Act::DeleteDialog, "Delete playlist") }
+            if self.tab == Tab::Playlist {
+                self.ui.button(c, id("pencil", 0), Icon::Pencil, x + 18.5, y + 18.5, 37.0, 20.0, (DIM, WHITE), Act::RenameDialog, "Rename playlist");
+                self.ui.button(c, id("trash", 0), Icon::Trash, x + 59.5, y + 18.5, 37.0, 20.0, (DIM, WHITE), Act::DeleteDialog, "Delete playlist");
+            }
         });
+    }
+    /// The song that is being moved, on top of the others and under the mouse.
+    #[allow(clippy::too_many_arguments)]
+    fn held_row(&mut self, c: &Canvas, t: &Arc<Track>, x: f32, w: f32, on: bool, kind: Kind, l: Lift) {
+        let r = at(x, self.ui.mouse.y - l.grab, w, 70.0);
+        glass::shadow(c, r, 22.0, 10.0, 30.0, 0.45);
+        c.draw_rrect(round(r, 22.0), &fill(Color4f::new(38.0 / 255.0, 48.0 / 255.0, 76.0 / 255.0, 0.96)));
+        self.row(c, t, x, r.top, w, Pose { y: 0.0, scale: 1.015, alpha: 1.0, busy: false }, on, kind, l.at);
     }
     #[allow(clippy::too_many_arguments)]
     fn row(&mut self, c: &Canvas, t: &Arc<Track>, x: f32, y: f32, w: f32, p: Pose, on: bool, kind: Kind, n: usize) {
@@ -445,7 +573,7 @@ impl App {
         }
         let offline = browsing && self.status == Status::Offline;
         let text = if offline { "Couldn't load songs. Check your connection." } else if browsing { "No songs found" }
-            else if self.tab == Tab::Playlist { "Add songs with the three dots" } else if self.tab == Tab::Favorites { "Songs you give a heart show up here" } else { "Songs you play show up here" };
+            else if self.tab == Tab::Playlist { "Add songs with the three dots" } else if self.tab == Tab::Mix { "This mix has changed. There is a new one on the home page." } else if self.tab == Tab::Favorites { "Songs you give a heart show up here" } else { "Songs you play show up here" };
         let seen = self.ui.fade_from(id("note", (text, self.scene.as_str())), 0.0, 1.0, 0.3);
         let t = self.ui.cut(text, font(14.0, 400), w - 40.0);
         faded(c, at(x, y, w, 200.0), seen, || {
@@ -455,8 +583,8 @@ impl App {
     }
     fn searchbar(&mut self, c: &Canvas, m: Rect) {
         let r = at(m.left, 40.0, m.width() - 10.0, 53.0);
-        self.ui.glass.blur(c, r, 99.0, if self.view.pos > 4.0 { glass::Look::Bent } else { glass::Look::Vivid }, 1.0);
-        self.ui.glass.pane(c, r, 99.0);
+        self.ui.glass.blur(c, r, 99.0, if self.view.pos > 4.0 { glass::Look::Bent } else { glass::Look::Clear }, 1.0);
+        self.ui.glass.dark(c, r, 99.0);
         self.ui.wall(r);
         let ring = self.ui.focus == SEARCH;
         let lit = self.ui.fade(id("ring", 0), ring as u8 as f32, 0.25);
@@ -538,14 +666,17 @@ impl App {
         self.ui.clip = area;
         self.ui.areas.push((area, Area::Queue));
         masked(c, area.with_outset((4.0, 0.0)), &[(0.0, 0.0), (10.0, 1.0), (area.height() - 18.0, 1.0), (area.height(), 0.0)], || {
+            self.tops.1 = y;
+            let held = match self.drag { Drag::Lift(l) if l.live && l.queue => Some(l), _ => None };
             let rows = std::mem::replace(&mut self.queue, Rows::new(70.0));
             for (t, y0, since) in &rows.leaving { self.row(c, t, x, y + y0, wide, leaving(*since, now), false, Kind::Gone, 0) }
             for (i, row) in rows.all.iter().enumerate() {
-                if (y + row.y - area.top).abs() > area.height() + 700.0 { continue }
+                if (y + row.y - area.top).abs() > area.height() + 700.0 || held.is_some_and(|l| l.at == i) { continue }
                 let p = row.pose(now, self.ui.calm);
                 if y + p.y > area.bottom || y + p.y < area.top - 70.0 { continue }
                 self.row(c, &row.item, x, y + p.y, wide, p, i == self.lib.index, Kind::Queue, i);
             }
+            if let Some((l, row)) = held.and_then(|l| Some((l, rows.all.get(l.at)?))) { self.held_row(c, &row.item, x, wide, l.at == self.lib.index, Kind::Queue, l) }
             self.queue = rows;
             self.queue.gone(now);
         });
@@ -572,7 +703,7 @@ impl App {
 
     /// Which kind of screen this is, as far as the shaders it needs are concerned.
     pub fn kind(&self) -> u32 {
-        [self.status == Status::Ready && !self.tracks.all.is_empty(), self.current().is_some(), self.playing, self.full, self.full && !self.words.is_empty(), self.dialog.is_some(), self.open.is_some(), !self.flakes.is_empty()]
+        [self.status == Status::Ready && !self.tracks.all.is_empty(), self.current().is_some(), self.playing, self.full, self.full && !self.words.is_empty(), self.dialog.is_some(), self.open.is_some(), self.tab == Tab::Home, !self.flakes.is_empty()]
             .iter().fold(0, |k, on| k * 2 + *on as u32)
     }
     /// Whether anything moves on top of the finished picture.
@@ -592,7 +723,7 @@ impl App {
 
     // ---- Player bar ----
     fn footer(&mut self, c: &Canvas, r: Rect, narrow: bool) {
-        self.ui.glass.pane(c, r, 32.0);
+        self.ui.glass.dark(c, r, 32.0);
         self.ui.wall(r);
         let Some(t) = self.current() else { return };
         let gap = if narrow { 12.0 } else { 20.0 };

@@ -16,20 +16,39 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.*
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import kotlin.math.pow
+import kotlin.math.roundToInt
 import android.graphics.RenderEffect as AndroidEffect
 
 val Ice = Color(0xFF9BD8FF)
@@ -55,51 +74,201 @@ fun Modifier.source(b: Backdrop) = onGloballyPositioned { b.coords = it }.drawWi
     drawLayer(b.layer)
 }
 
-private const val LENS = """
-uniform shader content;
+/** How deep a point lies in a rounded rectangle, and which way is out. The same shaders as glass.rs on Windows. */
+private const val SHAPE = """
+uniform float2 corner;
 uniform float2 size;
 uniform float radius;
 uniform float edge;
-uniform float amount;
-half4 main(float2 p) {
+float3 shape(float2 p) {
     float2 h = size * 0.5;
-    float2 c = p - h;
+    float2 c = p - corner - h;
     float r = min(radius, min(h.x, h.y));
-    float2 q = abs(c) - (h - r);
-    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
-    float t = clamp(1.0 + d / edge, 0.0, 1.0);
-    float2 n = (q.x > 0.0 && q.y > 0.0) ? normalize(q) : (q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0));
-    return content.eval(p - n * sign(c) * t * t * amount);
+    float2 q = abs(c) - h + r;
+    bool curved = q.x > 0.0 && q.y > 0.0;
+    float far = curved ? length(q) : max(q.x, q.y);
+    float2 n = curved ? q / max(far, 0.001) : (q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0));
+    return float3(n * sign(c), r - far);
 }
 """
 
-/** Blur on Android 12+, edge refraction on 13+, plain tint below. */
-fun Modifier.glass(b: Backdrop, corner: Dp = 28.dp): Modifier = composed {
+/** Clear in the middle. The rim shows what lies further in, mirrored, and pulls the colours apart like a thick piece of glass. */
+private const val LENS = SHAPE + """
+uniform shader content;
+uniform float amount;
+uniform float split;
+half4 main(float2 p) {
+    float3 s = shape(p);
+    float t = clamp(1.0 - s.z / edge, 0.0, 1.0);
+    float2 by = s.xy * t * t * amount;
+    half4 g = content.eval(p - by);
+    half4 a = content.eval(p - by * (1.0 + split));
+    half4 b = content.eval(p - by * (1.0 + split * 0.5));
+    half4 d = content.eval(p - by * (1.0 - split * 0.5));
+    half4 e = content.eval(p - by * (1.0 - split));
+    return half4((a.r + b.r) / 2.0, (b.g + g.g + d.g) / 3.0, (d.b + e.b) / 2.0, g.a);
+}
+"""
+
+/** Keeps the rim free of the blur, so it stays clear. */
+private const val MIDDLE = SHAPE + """
+uniform shader content;
+half4 main(float2 p) { return content.eval(p) * half(smoothstep(edge * 0.35, edge, shape(p).z)); }
+"""
+
+/** The light in the glass: a thin bright rim, and a soft glow inside that is strongest at the lower right. */
+private const val SHEEN = SHAPE + """
+uniform float light;
+uniform float line;
+half4 main(float2 p) {
+    float3 s = shape(p);
+    float2 n = s.xy;
+    float t = clamp(1.0 - s.z / edge, 0.0, 1.0);
+    float glow = t * t * (0.16 + 0.14 * n.x + 0.12 * n.y + 0.07 * abs(n.x));
+    float rim = (1.0 - smoothstep(line * 0.6, line * 1.5, s.z)) * clamp(0.42 + 0.22 * n.x + 0.18 * n.y + 0.26 * abs(n.y), 0.0, 1.0);
+    return half4(half(clamp(glow + rim, 0.0, 1.0) * light));
+}
+"""
+
+/** The shaders need Android 13. Older versions don't even know their type, so only this class mentions it, and only [newLiquid] makes one. */
+@android.annotation.TargetApi(33)
+private class Liquid {
+    private val lens = RuntimeShader(LENS)
+    private val middle = RuntimeShader(MIDDLE)
+    private val light = RuntimeShader(SHEEN)
+
+    private fun fit(shader: RuntimeShader, r: Rect, radius: Float, edge: Float) {
+        shader.setFloatUniform("corner", r.left, r.top)
+        shader.setFloatUniform("size", r.width, r.height)
+        shader.setFloatUniform("radius", radius)
+        shader.setFloatUniform("edge", edge)
+    }
+    fun bend(size: Size, radius: Float, edge: Float, amount: Float, split: Float): AndroidEffect {
+        fit(lens, Rect(Offset.Zero, size), radius, edge)
+        lens.setFloatUniform("amount", amount)
+        lens.setFloatUniform("split", split)
+        return AndroidEffect.createRuntimeShaderEffect(lens, "content")
+    }
+    /** A clear, bent rim around a blurred middle, so what is written on the glass stays readable. */
+    fun frosted(size: Size, radius: Float, edge: Float, soft: Float): AndroidEffect {
+        fit(middle, Rect(Offset.Zero, size), radius, edge)
+        val blurred = AndroidEffect.createChainEffect(AndroidEffect.createRuntimeShaderEffect(middle, "content"),
+            AndroidEffect.createBlurEffect(soft, soft, Shader.TileMode.CLAMP))
+        return AndroidEffect.createBlendModeEffect(bend(size, radius, edge, edge * 1.25f, 0.2f), blurred, android.graphics.BlendMode.SRC_OVER)
+    }
+    fun sheen(r: Rect, radius: Float, edge: Float, strength: Float, line: Float): Brush {
+        fit(light, r, radius, edge)
+        light.setFloatUniform("light", strength)
+        light.setFloatUniform("line", line)
+        return ShaderBrush(light)
+    }
+}
+
+// Any, because Android 12 and older crash on the mere type
+private fun newLiquid(): Any? = if (Build.VERSION.SDK_INT >= 33) Liquid() else null
+
+private val Coal = Color(0xFF0A0A0B)
+private val rim = Brush.linearGradient(listOf(Color(0x8CFFFFFF), Color(0x26FFFFFF), Color(0x99FFFFFF)))
+
+/** Glass that shows and bends what lies below. Dark for bars that songs pass under. Bends on Android 13+, blurs on 12, plain tint below. */
+fun Modifier.glass(b: Backdrop, corner: Dp = 28.dp, dark: Boolean = true): Modifier = composed {
     val layer = rememberGraphicsLayer()
     var at by remember { mutableStateOf(Offset.Zero) }
-    // Any, because Android 12 and older don't have RuntimeShader and crash on the mere type
-    val lens = remember<Any?> { if (Build.VERSION.SDK_INT >= 33) RuntimeShader(LENS) else null }
+    val liquid = remember { newLiquid() }
     val shape = RoundedCornerShape(corner)
     onGloballyPositioned { me ->
         b.coords?.takeIf { it.isAttached }?.let { at = it.localPositionOf(me, Offset.Zero) }
     }.clip(shape).drawBehind {
         if (Build.VERSION.SDK_INT >= 31) {
-            val px = 14.dp.toPx()
-            var fx = AndroidEffect.createBlurEffect(px, px, Shader.TileMode.CLAMP)
-            if (Build.VERSION.SDK_INT >= 33 && lens is RuntimeShader) {
-                lens.setFloatUniform("size", size.width, size.height)
-                lens.setFloatUniform("radius", corner.toPx())
-                lens.setFloatUniform("edge", 22.dp.toPx())
-                lens.setFloatUniform("amount", 26.dp.toPx())
-                fx = AndroidEffect.createChainEffect(AndroidEffect.createRuntimeShaderEffect(lens, "content"), fx)
-            }
+            val soft = 9.dp.toPx()
+            val fx = if (Build.VERSION.SDK_INT >= 33 && liquid is Liquid) liquid.frosted(size, corner.toPx(), minOf(20.dp.toPx(), size.height / 4), soft)
+                else AndroidEffect.createBlurEffect(soft, soft, Shader.TileMode.CLAMP)
             layer.renderEffect = fx.asComposeRenderEffect()
             layer.record { translate(-at.x, -at.y) { drawLayer(b.layer) } }
             drawLayer(layer)
-            drawRect(Color(0x33101828))
-        } else drawRect(Color(0xE6161C2E))
-        drawRect(Brush.verticalGradient(listOf(Color(0x2EFFFFFF), Color(0x08FFFFFF))))
-    }.border(1.dp, Brush.linearGradient(listOf(Color(0x8CFFFFFF), Color(0x10FFFFFF), Color(0x40FFFFFF))), shape)
+            drawRect(if (dark) Color(0x800A0A0B) else Color(0x1FFFFFFF))
+        } else drawRect(if (dark) Color(0xE6101016) else Color(0xE61D2233))
+        if (Build.VERSION.SDK_INT >= 33 && liquid is Liquid)
+            drawRect(liquid.sheen(Rect(Offset.Zero, size), corner.toPx(), minOf(26.dp.toPx(), size.height / 3), 0.75f, 1.dp.toPx()))
+    }.then(if (liquid == null) Modifier.border(1.dp, rim, shape) else Modifier)
+}
+
+/**
+ * The black tab bar. A thick drop of glass lies over the chosen tab and sticks out of the bar, so the light around it shines in.
+ * It stretches when it moves on to another tab.
+ */
+@Composable
+fun TabBar(tabs: List<Pair<String, ImageVector>>, selected: Int, backdrop: Backdrop, onPick: (Int) -> Unit) {
+    val layer = rememberGraphicsLayer()
+    val liquid = remember { newLiquid() }
+    var at by remember { mutableStateOf(Offset.Zero) }
+    val images = tabs.map { rememberVectorPainter(it.second) }
+    val measurer = rememberTextMeasurer()
+    val names = remember(tabs, measurer) { tabs.map { measurer.measure(it.first, TextStyle(fontSize = 11.sp, fontWeight = FontWeight.SemiBold)) } }
+    // The edge that leads the way is quicker
+    val way = remember { intArrayOf(selected, 1) }
+    if (way[0] != selected) { way[1] = if (selected > way[0]) 1 else 0; way[0] = selected }
+    BoxWithConstraints(Modifier.fillMaxWidth().height(74.dp)) {
+        val end = 14.dp // the glass never covers the round ends of the bar
+        val wide = (maxWidth - end * 2) * 0.25f // the chosen tab takes more room
+        val small = (maxWidth - end * 2 - wide) / (tabs.size - 1)
+        val left by animateDpAsState(end + small * selected, spring(0.7f, if (way[1] == 1) 350f else 600f), label = "left")
+        val right by animateDpAsState(end + small * selected + wide, spring(0.7f, if (way[1] == 1) 600f else 350f), label = "right")
+        val middles = tabs.indices.map { i ->
+            animateDpAsState(end + when { i < selected -> small * (i + 0.5f); i == selected -> small * i + wide / 2; else -> wide + small * (i - 0.5f) },
+                spring(0.85f, 300f), label = "middle")
+        }
+        val lit = tabs.indices.map { animateFloatAsState(if (it == selected) 1f else 0f, tween(250), label = "lit") }
+        Box(Modifier.fillMaxSize().onGloballyPositioned { me ->
+            backdrop.coords?.takeIf { it.isAttached }?.let { at = it.localPositionOf(me, Offset.Zero) }
+        }.drawBehind {
+            val bar = Rect(0f, 11.dp.toPx(), size.width, size.height - 11.dp.toPx())
+            val icon = 23.dp.toPx()
+            fun DrawScope.image(i: Int, middle: Offset, color: Color) = translate(middle.x - icon / 2, middle.y - icon / 2) {
+                with(images[i]) { draw(Size(icon, icon), colorFilter = ColorFilter.tint(color)) }
+            }
+            fun DrawScope.bar() {
+                drawRoundRect(Coal, bar.topLeft, bar.size, CornerRadius(bar.height / 2))
+                for (i in tabs.indices) if (lit[i].value < 1f)
+                    image(i, Offset(middles[i].value.toPx(), bar.center.y), Color(0xFF77777C).copy(alpha = 1f - lit[i].value))
+            }
+            bar()
+            // Glass keeps its volume: longer is thinner
+            val length = (right - left).toPx().coerceAtLeast(30.dp.toPx())
+            val tall = (size.height * (wide.toPx() / length).pow(0.35f)).coerceIn(size.height * 0.82f, size.height)
+            val r = Rect(Offset(left.toPx(), (size.height - tall) / 2), Size(length, tall))
+            val round = tall * 0.38f
+            val outline = Path().apply { addRoundRect(RoundRect(r, CornerRadius(round))) }
+            val gathered = Color(0x42FFFFFF)
+            if (Build.VERSION.SDK_INT >= 33 && liquid is Liquid) {
+                layer.renderEffect = liquid.bend(r.size, round, tall * 0.146f, tall * 0.13f, 0.1f).asComposeRenderEffect()
+                layer.record(size = IntSize(r.width.roundToInt(), r.height.roundToInt())) {
+                    translate(-at.x - r.left, -at.y - r.top) { drawLayer(backdrop.layer) }
+                    drawRect(gathered)
+                    translate(-r.left, -r.top) { bar() }
+                }
+                clipPath(outline) { translate(r.left, r.top) { drawLayer(layer) } }
+                drawRoundRect(liquid.sheen(r, round, tall * 0.2f, 1f, 1.dp.toPx()), r.topLeft, r.size, CornerRadius(round))
+            } else {
+                clipPath(outline) { drawRect(gathered, r.topLeft, r.size); bar() }
+                drawPath(outline, rim, style = Stroke(1.dp.toPx()))
+            }
+            for (i in tabs.indices) {
+                val seen = lit[i].value
+                if (seen <= 0f) continue
+                val middle = Offset(middles[i].value.toPx(), bar.center.y - 8.dp.toPx() * seen)
+                drawCircle(Brush.radialGradient(listOf(Color.White.copy(alpha = 0.28f * seen), Color.Transparent), middle, icon), icon, middle)
+                image(i, middle, Color.White.copy(alpha = seen))
+                drawText(names[i], Color.White.copy(alpha = seen), Offset(middle.x - names[i].size.width / 2f, bar.center.y + 7.dp.toPx()))
+            }
+        })
+        Row(Modifier.fillMaxSize().padding(horizontal = end)) {
+            tabs.forEachIndexed { i, (name, _) ->
+                Box(Modifier.width(if (i == selected) wide else small).fillMaxHeight()
+                    .clickable(null, null, role = Role.Tab) { onPick(i) }.semantics { contentDescription = name; this.selected = i == selected })
+            }
+        }
+    }
 }
 
 /** Clickable that squishes and springs back. */
@@ -146,6 +315,13 @@ object Icons {
     val Down = icon("M7.41,8.59L12,13.17l4.59,-4.58L18,10l-6,6 -6,-6z")
     val More = icon("M3,12a2,2 0,1 0,4 0a2,2 0,1 0,-4 0M10,12a2,2 0,1 0,4 0a2,2 0,1 0,-4 0M17,12a2,2 0,1 0,4 0a2,2 0,1 0,-4 0")
     val Shuffle = icon("M10.59,9.17L5.41,4 4,5.41l5.17,5.17zM14.5,4l2.04,2.04L4,18.59 5.41,20 17.96,7.46 20,9.5V4zM14.83,13.41l-1.41,1.41 3.13,3.13L14.5,20H20v-5.5l-2.04,2.04z")
+    val Gear = icon("M19.14,12.94c0.04,-0.3 0.06,-0.61 0.06,-0.94c0,-0.32 -0.02,-0.64 -0.07,-0.94l2.03,-1.58c0.18,-0.14 0.23,-0.41 0.12,-0.61l-1.92,-3.32c-0.12,-0.22 -0.37,-0.29 -0.59,-0.22l-2.39,0.96c-0.5,-0.38 -1.03,-0.7 -1.62,-0.94L14.4,2.81c-0.04,-0.24 -0.24,-0.41 -0.48,-0.41h-3.84c-0.24,0 -0.43,0.17 -0.47,0.41L9.25,5.35C8.66,5.59 8.12,5.92 7.63,6.29L5.24,5.33c-0.22,-0.08 -0.47,0 -0.59,0.22L2.74,8.87C2.62,9.08 2.66,9.34 2.86,9.48l2.03,1.58C4.84,11.36 4.8,11.69 4.8,12s0.02,0.64 0.07,0.94l-2.03,1.58c-0.18,0.14 -0.23,0.41 -0.12,0.61l1.92,3.32c0.12,0.22 0.37,0.29 0.59,0.22l2.39,-0.96c0.5,0.38 1.03,0.7 1.62,0.94l0.36,2.54c0.05,0.24 0.24,0.41 0.48,0.41h3.84c0.24,0 0.44,-0.17 0.47,-0.41l0.36,-2.54c0.59,-0.24 1.13,-0.56 1.62,-0.94l2.39,0.96c0.22,0.08 0.47,0 0.59,-0.22l1.92,-3.32c0.12,-0.22 0.07,-0.47 -0.12,-0.61L19.14,12.94zM12,15.6c-1.98,0 -3.6,-1.62 -3.6,-3.6s1.62,-3.6 3.6,-3.6s3.6,1.62 3.6,3.6S13.98,15.6 12,15.6z")
+    val Get = icon("M5,20h14v-2H5zM19,9h-4V3H9v6H5l7,7z")
+    val Grip = icon("M20,9H4v2h16zM4,15h16v-2H4z")
+    val Home = icon("M10,20v-6h4v6h5v-8h3L12,3 2,12h3v8z")
+    val Compass = icon("M12,2A10,10 0,0 0,2 12A10,10 0,0 0,12 22A10,10 0,0 0,22 12A10,10 0,0 0,12 2zM16.6,7.4L14,14L7.4,16.6L10,10zM12,10.9A1.1,1.1 0,0 0,10.9 12A1.1,1.1 0,0 0,12 13.1A1.1,1.1 0,0 0,13.1 12A1.1,1.1 0,0 0,12 10.9z")
+    val Clock = icon("M13,3a9,9 0,0 0,-9 9H1l3.89,3.89 0.07,0.14L9,12H6a7,7 0,1 1,2.05 4.95l-1.41,1.41A9,9 0,1 0,13 3zM12,8v5l4.28,2.54 0.72,-1.21 -3.5,-2.08V8z")
+    val Lists = icon("M15,6H3v2h12V6zM15,10H3v2h12v-2zM3,16h8v-2H3v2zM17,6v8.18c-0.31,-0.11 -0.65,-0.18 -1,-0.18c-1.66,0 -3,1.34 -3,3s1.34,3 3,3s3,-1.34 3,-3V8h3V6h-5z")
     val Repeat = icon("M7,7h10v3l4,-4 -4,-4v3H5v6h2zM17,17H7v-3l-4,4 4,4v-3h12v-6h-2z")
 }
 

@@ -2,7 +2,9 @@ package com.icetify
 
 import android.net.Uri
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.os.*
 import androidx.media3.session.*
 import androidx.media3.common.AudioAttributes
@@ -10,6 +12,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -17,32 +20,49 @@ import android.util.Log
 import android.widget.Toast
 import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
 import java.io.IOException
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import kotlin.concurrent.thread
+
+/** Adds songs that go with the one in the queue; "id" says which one that is. */
+const val RADIO = "radio"
 
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
 
     override fun onCreate() {
         super.onCreate()
+        Offline.init(this)
+        Sound.load(this)
+        Taste.init(this)
         val audio = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
         val http = DefaultHttpDataSource.Factory()
             .setUserAgent(YoutubeParsingHelper.getVisionOsUserAgent(null))
             .setAllowCrossProtocolRedirects(true)
         // Runs on the loading thread, so blocking network calls are fine here
-        val youtube = ResolvingDataSource.Factory(http) { spec ->
+        val youtube = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, http)) { spec ->
             if (spec.uri.scheme != "icetify") spec else try {
-                spec.withUri(Uri.parse(YouTube.streamUrl(spec.uri.lastPathSegment!!,
-                    spec.uri.getQueryParameter("q").orEmpty())))
+                val id = spec.uri.lastPathSegment!!
+                val here = Offline.file(id)
+                spec.withUri(if (here != null) Uri.fromFile(here)
+                    else Uri.parse(YouTube.streamUrl(id, spec.uri.getQueryParameter("q").orEmpty())))
             } catch (e: Exception) {
                 throw IOException("Couldn't get YouTube stream", e)
             }
         }
-        val player = ExoPlayer.Builder(this)
+        val renderers = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean,
+                                        enableAudioOutputPlaybackParams: Boolean): AudioSink =
+                DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(SoundProcessor())).build()
+        }
+        val player = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(DefaultMediaSourceFactory(youtube))
             .setAudioAttributes(audio, true)
             .setHandleAudioBecomingNoisy(true)
@@ -77,6 +97,7 @@ class PlaybackService : MediaSessionService() {
             .apply { setSmallIcon(R.drawable.ic_stat) })
         val shuffle = SessionCommand("shuffle", Bundle.EMPTY)
         val repeat = SessionCommand("repeat", Bundle.EMPTY)
+        val radio = SessionCommand(RADIO, Bundle.EMPTY)
         fun button(icon: Int, name: String, command: SessionCommand) =
             CommandButton.Builder(icon).setDisplayName(name).setSessionCommand(command).build()
         fun buttons() = listOf(
@@ -139,11 +160,19 @@ class PlaybackService : MediaSessionService() {
                 if (at > 3000) { Thread.sleep(1500); runCatching { Cast.send(target, "Seek", clock(at)) } }
             }
         }
+        // Silent while another device plays; otherwise loud songs are turned down to match the rest
+        fun level() {
+            player.volume = when {
+                Cast.device != null -> 0f
+                prefs().getBoolean("even", true) -> YouTube.gain(YouTube.loudness(player.currentMediaItem?.mediaId.orEmpty()))
+                else -> 1f
+            }
+        }
         Cast.onChange = { old ->
             if (old?.routeId != null) GoogleCast.disconnect()
             else if (old != null) network.execute { runCatching { Cast.send(old, "Stop") } }
             Cast.device?.let { if (it.routeId != null) GoogleCast.connect(this, it) }
-            player.volume = if (Cast.device == null) 1f else 0f
+            level()
             load()
         }
         player.addListener(object : Player.Listener {
@@ -166,8 +195,93 @@ class PlaybackService : MediaSessionService() {
         })
         Discord.attach(this, player)
         restore(player)
+
+        // What is played to the end and what is skipped teaches the app what someone likes
+        player.addListener(object : Player.Listener {
+            private var started: String? = null // songs that never began don't count
+            private var long = 0L
+            private fun learn(track: Track, at: Long, long: Long) {
+                if (track.id != started) return
+                started = null
+                thread { Taste.listened(track, at, long) }
+            }
+            override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                val old = oldPosition.mediaItem ?: return
+                val at = oldPosition.positionMs
+                if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) learn(old.toTrack(), at, at)
+                else if (old.mediaId != newPosition.mediaItem?.mediaId) learn(old.toTrack(), at, long)
+            }
+            override fun onPlayerError(error: PlaybackException) { started = null }
+            override fun onEvents(player: Player, events: Player.Events) {
+                val now = player.currentMediaItem ?: return
+                if (player.playbackState == Player.STATE_ENDED) learn(now.toTrack(), 1L, 1L)
+                else if (player.isPlaying) { started = now.mediaId; long = player.duration.coerceAtLeast(0L) }
+            }
+        })
+
+        // Songs someone might like follow the last one, or a song whose radio was started
+        var asked: String? = null // the song they were last looked up for
+        var busy = false
+        var failed = false
+        var forced = false
+        var starting: String? = null
+        var run = 0
+        fun more(force: Boolean) {
+            val last = player.currentMediaItem?.toTrack() ?: return
+            fun runsOut() = player.currentMediaItem?.mediaId == last.id && player.currentMediaItemIndex == player.mediaItemCount - 1
+            fun wanted() = runsOut() && (forced || prefs().getBoolean("autoplay", true) &&
+                player.repeatMode == Player.REPEAT_MODE_OFF && !(player.shuffleModeEnabled && player.mediaItemCount > 1))
+            if (force) forced = true
+            if (!wanted() || !force && !player.playWhenReady) return
+            if (asked == last.id && (busy || !force)) return
+            asked = last.id
+            busy = true
+            failed = false
+            val mine = ++run
+            thread {
+                val found = runCatching { Taste.follow(this, last) }.onFailure { Log.e("Icetify", "Radio failed", it) }.getOrDefault(emptyList())
+                timer.post {
+                    if (run != mine || session == null) return@post
+                    busy = false
+                    if (wanted()) {
+                        val queue = List(player.mediaItemCount) { player.getMediaItemAt(it).toTrack() }
+                        val new = found.filter { t -> queue.none { it.id == t.id ||
+                            it.title.equals(t.title, true) && it.artist.equals(t.artist, true) } }
+                        failed = new.isEmpty()
+                        if (failed && forced) Toast.makeText(this, "Couldn't find more songs", Toast.LENGTH_SHORT).show()
+                        val ended = player.playbackState == Player.STATE_ENDED
+                        player.addMediaItems(new.map { it.toMediaItem() })
+                        if (ended && !failed) player.seekToNextMediaItem()
+                    }
+                    forced = false
+                }
+            }
+        }
+        /** The app sets the queue first, but that can arrive after the command. */
+        fun startRadio() {
+            if (starting == null || player.mediaItemCount != 1 || player.currentMediaItem?.mediaId != starting) return
+            starting = null
+            more(true)
+        }
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "even") level()
+            if (key == "autoplay") more(false)
+        }
+        onSetting = listener
+        prefs().registerOnSharedPreferenceChangeListener(listener)
         player.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
+                if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_PLAYBACK_STATE_CHANGED)) level()
+                if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) && player.currentMediaItem?.mediaId != asked) {
+                    asked = null; busy = false; failed = false; forced = false; run++
+                }
+                if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_PLAYBACK_STATE_CHANGED,
+                        Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) {
+                    // One more try at the end of the song
+                    if (failed && player.playbackState == Player.STATE_ENDED) { asked = null; failed = false }
+                    more(false)
+                    startRadio()
+                }
                 if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION,
                         Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED)) {
                     persist(player, events.contains(Player.EVENT_TIMELINE_CHANGED))
@@ -187,12 +301,13 @@ class PlaybackService : MediaSessionService() {
         session = MediaSession.Builder(this, player).setCallback(object : MediaSession.Callback {
             override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo) =
                 MediaSession.ConnectionResult.AcceptedResultBuilder(session).setAvailableSessionCommands(
-                    MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(shuffle).add(repeat).build()
+                    MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(shuffle).add(repeat).add(radio).build()
                 ).build()
             override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo,
                                          customCommand: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
                 if (customCommand == shuffle) player.shuffleModeEnabled = !player.shuffleModeEnabled
                 if (customCommand == repeat) player.repeatMode = (player.repeatMode + 1) % 3
+                if (customCommand == radio) { starting = args.getString("id"); startRadio() }
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
             override fun onAddMediaItems(
@@ -209,6 +324,7 @@ class PlaybackService : MediaSessionService() {
     }
     private val timer = Handler(Looper.getMainLooper())
     private val network = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private var onSetting: SharedPreferences.OnSharedPreferenceChangeListener? = null // the system doesn't keep it
 
     private fun prefs() = getSharedPreferences("icetify", MODE_PRIVATE)
 
@@ -253,6 +369,7 @@ class PlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onDestroy() {
+        onSetting?.let { prefs().unregisterOnSharedPreferenceChangeListener(it) }
         Discord.detach()
         timer.removeCallbacksAndMessages(null)
         Cast.select(null)

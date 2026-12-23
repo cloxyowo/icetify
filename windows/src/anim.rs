@@ -108,6 +108,8 @@ impl<T: Clone> Rows<T> {
         }
         for (_, row) in old { let y = row.pose(now, false).y; self.leaving.push((row.item, y, now)) }
     }
+    /// Lets a row glide to its place from where it is now.
+    pub fn settle(&mut self, i: usize, y: f32, now: f64) { if let Some(r) = self.all.get_mut(i) { r.shift = y - r.y; r.moved = now } }
     pub fn total(&self) -> f32 { self.all.len() as f32 * self.height }
     pub fn gone(&mut self, now: f64) { self.leaving.retain(|l| now - l.2 < 0.18) }
 }
@@ -161,6 +163,8 @@ mod tests {
         assert!(rows.all[2].pose(1.0, false).alpha == 0.0 && rows.all[2].pose(5.0, false).alpha == 1.0);
         rows.sync(["b", "c", "b"].into_iter().map(row), "x", 5.0);
         assert_eq!((rows.leaving.len(), rows.all[0].pose(5.0, false).y, rows.all[0].pose(9.0, false).y), (1, 70.0, 0.0));
+        rows.settle(1, 100.0, 9.0);
+        assert_eq!((rows.all[1].pose(9.0, false).y, rows.all[1].pose(12.0, false).y), (100.0, 70.0));
         rows.gone(5.2);
         assert!(rows.leaving.is_empty());
         rows.sync(["z"].into_iter().map(row), "y", 6.0);

@@ -40,6 +40,23 @@ pub fn chart(genre: usize) -> Res<Tracks> {
         "RDCLAK5uy_lvsJjhLzHoBcMJgsjxa-_5_uBys41yJ74", "RDCLAK5uy_nZJzoZEBYRptA2XXskbxGTvKkevapT_F4"][genre];
     music("browse", json!({ "browseId": format!("VL{list}") })).and_then(|t| if t.is_empty() { Err("Empty list".into()) } else { Ok(t) })
 }
+/// Songs that go well with this one, the way YouTube Music picks them for its radio.
+pub fn radio(track: &Track) -> Res<Tracks> {
+    #[cfg(feature = "driver")]
+    if let Some(n) = std::env::var("ICETIFY_RADIO").ok().and_then(|n| n.parse::<usize>().ok()) {
+        std::thread::sleep(Duration::from_millis(1000));
+        return (0..n).map(|i| Ok(Arc::new(Track { id: format!("Radio{i:06}"), title: format!("Radio {i}"), artist: track.artist.clone(), ..Default::default() }))).collect()
+    }
+    // Only songs from YouTube Music have a radio worth hearing. Videos and Spotify songs are looked up there first.
+    let seed = if is_video(&track.id) && track.art.contains("googleusercontent.com") { track.id.clone() }
+        else { search(&format!("{} {}", track.title, track.artist))?.first().ok_or("Song not found")?.id.clone() };
+    let others = |mut found: Tracks| { found.retain(|t| t.id != seed && t.id != track.id); found };
+    let found = music("next", json!({ "videoId": seed, "playlistId": format!("RDAMVM{seed}"), "isAudioOnly": true })).map(others).unwrap_or_default();
+    // YouTube refuses radios on some connections, a VPN for example. What it finds for the artist is the next best thing.
+    if found.is_empty() { search(&track.artist).map(others) } else { Ok(found) }
+}
+fn is_video(id: &str) -> bool { id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') }
+
 fn music(path: &str, mut body: Value) -> Res<Tracks> {
     body["context"] = json!({ "client": { "clientName": "WEB_REMIX", "clientVersion": "1.20260101.01.00", "hl": "en" } });
     let body = body.to_string();
@@ -54,6 +71,17 @@ fn walk(node: &Value, found: &mut Tracks) {
     match node {
         Value::Array(list) => list.iter().for_each(|n| walk(n, found)),
         Value::Object(map) => {
+            // A song that also has a video comes as a pair, the first one is the song
+            if let Some(pair) = map.get("playlistPanelVideoWrapperRenderer") { return walk(&pair["primaryRenderer"], found) }
+            if let Some(row) = map.get("playlistPanelVideoRenderer") {
+                let words = |v: &Value| v["runs"].as_array().map(|runs| runs.iter().map(|r| r["text"].as_str().unwrap_or("")).collect::<String>()).unwrap_or_default();
+                let (id, title) = (str(&row["videoId"]), words(&row["title"]));
+                if id.is_empty() || title.is_empty() || found.iter().any(|t| t.id == id) { return }
+                let art = row["thumbnail"]["thumbnails"].as_array().and_then(|a| a.last()).map(|a| str(&a["url"])).unwrap_or_default();
+                found.push(Arc::new(Track { id, title, artist: words(&row["longBylineText"]).split(" • ").next().unwrap_or("").to_string(),
+                    art: sized(&art, 544), explicit: row["badges"].to_string().contains("MUSIC_EXPLICIT_BADGE") }));
+                return
+            }
             let Some(row) = map.get("musicResponsiveListItemRenderer") else { return map.values().for_each(|n| walk(n, found)) };
             let column = |i: usize| row["flexColumns"][i]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"].as_array()
                 .map(|runs| runs.iter().map(|r| r["text"].as_str().unwrap_or("")).collect::<String>()).unwrap_or_default();
@@ -99,9 +127,58 @@ const NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(not(feature = "driver"))]
 pub fn update_tools() { let _ = Command::new(tools().0).arg("-U").creation_flags(NO_WINDOW).output(); }
 
-fn run(args: &[&str]) -> Res<Value> {
+// ---- New versions ----
+
+/// The repository by its number, which stays the same when it or its owner gets another name.
+#[cfg(not(feature = "driver"))]
+const LATEST: &str = "https://api.github.com/repositories/1507950844/releases/latest";
+/// The newest release and its page, if it is newer than this program.
+pub fn newer() -> Option<(String, String)> {
+    #[cfg(feature = "driver")] let reply = std::env::var("ICETIFY_LATEST").ok()?;
+    #[cfg(not(feature = "driver"))] let reply = text(LATEST, "Icetify").ok()?;
+    let v: Value = serde_json::from_str(&reply).ok()?;
+    let (version, page) = (v["tag_name"].as_str()?.trim_start_matches('v').to_string(), str(&v["html_url"]));
+    (page.starts_with("https://github.com/") && is_newer(&version, env!("CARGO_PKG_VERSION"))).then_some((version, page))
+}
+fn is_newer(a: &str, b: &str) -> bool {
+    let parts = |v: &str| -> Option<Vec<u32>> { v.split('.').map(|p| p.parse().ok()).collect() };
+    matches!((parts(a), parts(b)), (Some(a), Some(b)) if a > b)
+}
+pub fn open_page(url: &str) {
+    #[cfg(feature = "driver")] println!("opens {url}");
+    #[cfg(not(feature = "driver"))] let _ = Command::new("explorer").arg(url).spawn();
+}
+
+// ---- Loudness ----
+
+/// How much louder than usual songs are, in decibels, as YouTube measured it.
+static LOUD: LazyLock<Mutex<HashMap<String, f64>>> = LazyLock::new(Default::default);
+fn loudness(page: &str) -> Option<f64> {
+    static LOUDNESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""loudnessDb":\s*(-?\d+(?:\.\d+)?)"#).unwrap());
+    LOUDNESS.captures(page)?[1].parse().ok()
+}
+/// What the volume of a song is multiplied with, so loud songs are no louder than the others.
+pub fn gain(id: &str) -> f64 { 10f64.powf(-LOUD.lock().unwrap().get(id).map_or(0.0, |db| db.clamp(0.0, 15.0)) / 20.0) }
+
+/// Like `run`, and also remembers how loud the song is. yt-dlp doesn't tell, but the pages it read do.
+fn run_song(page: &str, args: &[&str]) -> Res<Value> {
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!("icetify-pages-{}-{}", std::process::id(), COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    if std::fs::create_dir(&dir).is_err() { return run(args) }
+    let found = run_in(Some(&dir), &[args, &["--write-pages"]].concat());
+    let pages = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "dump"));
+    let loud = pages.filter_map(|p| std::fs::read(p).ok()).find_map(|t| loudness(&String::from_utf8_lossy(&t)));
+    if let Some(db) = loud { LOUD.lock().unwrap().insert(page.into(), db); }
+    let _ = std::fs::remove_dir_all(&dir);
+    found
+}
+
+fn run(args: &[&str]) -> Res<Value> { run_in(None, args) }
+fn run_in(dir: Option<&std::path::Path>, args: &[&str]) -> Res<Value> {
     let (tool, deno) = tools();
-    let out = Command::new(tool).arg("--js-runtimes").arg(format!("deno:{}", deno.display())).arg("--no-warnings")
+    let mut ask = Command::new(tool);
+    if let Some(dir) = dir { ask.current_dir(dir); }
+    let out = ask.arg("--js-runtimes").arg(format!("deno:{}", deno.display())).arg("--no-warnings")
         .args(["--socket-timeout", "20"]).args(args)
         .env("PYTHONIOENCODING", "utf-8").creation_flags(NO_WINDOW).output().map_err(|e| e.to_string())?;
     if !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).into_owned()) }
@@ -129,7 +206,7 @@ impl Drop for Turn {
 
 /// What yt-dlp knows about a song, its link and the browser name that goes with it.
 fn lookup(page: &str, more: &[&str]) -> Res<(Value, String, String)> {
-    let info = run(&[&["-f", "bestaudio[ext=m4a]/bestaudio/best", "--no-playlist", "-J", page], more].concat())?;
+    let info = run_song(page, &[&["-f", "bestaudio[ext=m4a]/bestaudio/best", "--no-playlist", "-J", page], more].concat())?;
     let agent = info["http_headers"]["User-Agent"].as_str().unwrap_or(AGENT).to_string();
     let url = info["url"].as_str().ok_or("No audio")?.to_string();
     Ok((info, url, agent))
@@ -173,16 +250,18 @@ pub fn stream(track: &Track, fresh: bool) -> Res<String> {
     if let Ok(url) = std::env::var("ICETIFY_TONE") {
         std::thread::sleep(Duration::from_millis(std::env::var("ICETIFY_SLOW").ok().and_then(|t| t.parse().ok()).unwrap_or(500)));
         LINKS.lock().unwrap().insert(track.id.clone(), Link { url, agent: AGENT.into(), at: Instant::now(), plan: None, cut: false });
+        if let Some(db) = std::env::var("ICETIFY_LOUD").ok().and_then(|t| t.parse().ok()) { LOUD.lock().unwrap().insert(track.id.clone(), db); }
         return Ok(relay(&track.id));
     }
     // Spotify songs have no video id: find them by name
-    let is_video = track.id.len() == 11 && track.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    let video = if is_video { track.id.clone() }
+    let video = if is_video(&track.id) { track.id.clone() }
         else { search(&format!("{} {}", track.title, track.artist))?.first().ok_or("Song not found")?.id.clone() };
     let page = format!("https://www.youtube.com/watch?v={video}");
     // The links of YouTube's Vision Pro app need no puzzle and come in half the time, but a third of them stop after the
     // first megabyte. That is a minute of music, enough to fetch another link. A link that didn't play is looked up the thorough way.
+    let measured = || { let mut all = LOUD.lock().unwrap(); if let Some(db) = all.get(&page).copied() { all.insert(track.id.clone(), db); } };
     let quick = if fresh { None } else { lookup(&page, &["--extractor-args", "youtube:player_client=visionos"]).ok() };
+    measured();
     if let Some((info, url, agent)) = quick {
         if let (Some(plan), Some(long)) = (plan(&url, &agent, &info, &relay(&track.id)), size(&info, &url)) {
             let cut = !works(&url, &agent, long.saturating_sub(1));
@@ -192,6 +271,7 @@ pub fn stream(track: &Track, fresh: bool) -> Res<String> {
         }
     }
     let (info, url, agent) = thorough(&page)?;
+    measured();
     let plan = plan(&url, &agent, &info, &relay(&track.id));
     let address = relay(&track.id) + if plan.is_some() { ".mpd" } else { "" };
     LINKS.lock().unwrap().insert(track.id.clone(), Link { url, agent, at: Instant::now(), plan, cut: false });
@@ -406,6 +486,29 @@ mod tests {
             .map(|i| pause(&i, 100.0).as_secs_f64()), [3.5, 0.0, 12.0, 2.0, 0.0]);
     }
     #[test]
+    fn radio_songs_are_read() {
+        let row = |id: &str, badge: bool| json!({ "playlistPanelVideoRenderer": { "videoId": id, "title": { "runs": [{ "text": "Song" }, { "text": " two" }] },
+            "longBylineText": { "runs": [{ "text": "Someone" }, { "text": " & " }, { "text": "Other" }, { "text": " • " }, { "text": "Album" }] },
+            "thumbnail": { "thumbnails": [{ "url": "https://lh3.googleusercontent.com/a=w60-h60" }, { "url": "https://lh3.googleusercontent.com/a=w226-h226-l90-rj" }] },
+            "badges": if badge { json!([{ "icon": { "iconType": "MUSIC_EXPLICIT_BADGE" } }]) } else { Value::Null } } });
+        let mut found = vec![];
+        walk(&json!({ "contents": [row("a", true), { "playlistPanelVideoWrapperRenderer": { "primaryRenderer": row("b", false), "counterpart": [row("video", false)] } }, row("a", false)] }), &mut found);
+        assert_eq!(found.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!((found[0].title.as_str(), found[0].artist.as_str(), found[0].explicit, found[1].explicit), ("Song two", "Someone & Other", true, false));
+        assert_eq!(found[0].art, "https://lh3.googleusercontent.com/a=w544-h544-l90-rj");
+    }
+    #[test]
+    fn versions_are_compared() {
+        assert!(is_newer("0.16.0", "0.15.0") && is_newer("0.10.0", "0.9.9") && is_newer("1.0", "0.15.0"));
+        assert!(!is_newer("0.15.0", "0.15.0") && !is_newer("0.9.0", "0.15.0") && !is_newer("beta", "0.15.0") && !is_newer("", "0.15.0"));
+    }
+    #[test]
+    fn loud_songs_get_quieter() {
+        assert_eq!((loudness(r#"{"audioConfig":{"loudnessDb":2.12,"perceptualLoudnessDb":-11.88}}"#), loudness(r#""loudnessDb": -7"#), loudness("nothing")), (Some(2.12), Some(-7.0), None));
+        for (id, db) in [("loud", 6.0206), ("quiet", -9.0), ("odd", 99.0)] { LOUD.lock().unwrap().insert(id.into(), db); }
+        assert!((gain("loud") - 0.5).abs() < 1e-4 && gain("quiet") == 1.0 && gain("odd") > 0.17 && gain("unknown") == 1.0);
+    }
+    #[test]
     fn lrc() {
         let l = parse("[ar:x]\n[00:01.50] Hello there\n[01:02]\nnope");
         assert_eq!(l, vec![Line { time: 1.5, text: "Hello there".into() }, Line { time: 62.0, text: "".into() }]);
@@ -424,6 +527,13 @@ mod tests {
 #[cfg(test)]
 mod online {
     /// Needs the internet: cargo test -- --ignored
+    #[test] #[ignore]
+    fn radio() {
+        let list = super::search("Bohemian Rhapsody Queen").unwrap();
+        let songs = super::radio(&list[0]).unwrap();
+        println!("{} {:?}", songs.len(), songs.iter().take(8).map(|t| format!("{} - {} {}", t.artist, t.title, t.art)).collect::<Vec<_>>());
+        assert!(songs.len() > 5);
+    }
     #[test] #[ignore]
     fn spotify() { let p = super::import("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"); println!("{:?}", p.map(|p| (p.name, p.art, p.tracks.len(), p.tracks[0].clone()))); }
 }

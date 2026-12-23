@@ -343,7 +343,7 @@ impl App {
                 let mut p = fill(WHITE);
                 p.set_shader(glass::down(r, [(0.0, white(0.08)), (1.0, white(0.0))].into_iter()));
                 c.draw_rrect(round(r, 28.0), &p);
-                self.ui.glass.rim(c, r, 28.0);
+                self.ui.glass.sheen(c, r, 28.0, 26.0, 0.75);
                 let n = c.save();
                 if room > 0.0 { c.clip_rect(area.with_outset((3.0, 3.0)), None, true); }
                 self.ui.clip = area.with_outset((3.0, 3.0));
@@ -374,7 +374,7 @@ impl App {
                     self.artist(c, t, x + 66.0, y + 28.0, w - 102.0, font(13.0, 400), DIM);
                 }
                 y += 72.0;
-                for (label, act) in [("Play next".to_string(), Act::PlayNext), ("Add to queue".into(), Act::AddToQueue), (format!("More from {}", t.artist), Act::MoreFrom)] {
+                for (label, act) in [("Play next".to_string(), Act::PlayNext), ("Add to queue".into(), Act::AddToQueue), ("Start radio".into(), Act::Radio), (format!("More from {}", t.artist), Act::MoreFrom), ("Not for me".into(), Act::NotForMe)] {
                     self.action(c, at(x, y, w, 41.0), &label, act);
                     y += 41.0;
                 }
@@ -400,6 +400,18 @@ impl App {
                 if let Some(c) = c { self.ui.pill(c, at(x, y, w, 37.0), "Delete", true, Act::DeleteList) }
                 y += 47.0;
             }
+            Dialog::Rename(note) => {
+                title(self, "Rename playlist", &mut y);
+                self.type_box(c, at(x, y, w, 43.0), "Name");
+                y += 53.0;
+                if !note.is_empty() {
+                    let t = self.ui.lines(note, font(13.0, 400), w, 2, 18.2);
+                    if let Some(c) = c { t.draw(c, x, y, DIM) }
+                    y += t.h + 10.0;
+                }
+                if let Some(c) = c { self.ui.pill(c, at(x, y, w, 37.0), "Rename", true, Act::Rename) }
+                y += 47.0;
+            }
             Dialog::Import { busy, note } => {
                 title(self, "Add a playlist", &mut y);
                 self.type_box(c, at(x, y, w, 43.0), "Name or link");
@@ -420,12 +432,29 @@ impl App {
                 let t = self.ui.lines(self.discord_note(), font(13.0, 400), w, 2, 18.2);
                 if let Some(c) = c {
                     t.draw(c, x, y, DIM);
-                    // Reaches out to the sides, so its text lines up with the rest
-                    self.action(Some(c), at(x - 14.0, y + t.h + 9.0, w + 28.0, 41.0), "Equalizer", Act::Equalizer);
-                    let name = self.ui.text(&format!("{}  ›", self.lib.equalizer.name()), LABEL);
-                    name.draw(c, x + w - name.w, y + t.h + 20.0, DIM);
                 }
-                y += t.h + 62.0;
+                y += t.h + 8.0;
+                for (label, on, act) in [("Keep playing songs I might like", self.lib.autoplay, Act::Autoplay), ("Even out the volume", self.lib.even, Act::Even)] {
+                    if let Some(c) = c { self.switch(c, at(x, y, w, 44.0), label, on, act) }
+                    y += 46.0;
+                }
+                // These reach out to the sides, so their text lines up with the rest
+                for (label, act) in [("Equalizer", Act::Equalizer), ("Save a backup", Act::Export), ("Restore a backup", Act::Restore)] {
+                    if let Some(c) = c {
+                        let tune = matches!(act, Act::Equalizer);
+                        self.action(Some(c), at(x - 14.0, y, w + 28.0, 41.0), label, act);
+                        if tune {
+                            let name = self.ui.text(&format!("{}  ›", self.lib.equalizer.name()), LABEL);
+                            name.draw(c, x + w - name.w, y + 11.0, DIM);
+                        }
+                    }
+                    y += 41.0;
+                }
+                y += 12.0;
+                if let Some((version, _)) = self.newer.clone() {
+                    if let Some(c) = c { self.ui.pill(c, at(x, y, w, 37.0), &format!("Get Icetify {version}"), true, Act::Update) }
+                    y += 47.0;
+                }
                 for (text, gap) in [(concat!("Icetify ", env!("CARGO_PKG_VERSION")), 10.0)] {
                     let t = self.ui.lines(text, font(13.0, 400), w, 2, 18.2);
                     if let Some(c) = c { t.draw(c, x, y, DIM) }

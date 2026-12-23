@@ -10,11 +10,17 @@ it does lyrics too. they follow the song, and there are a few animations to pick
 
 other things it does:
 
-- playlists, favorites, queue, sleep timer
+- playlists, favorites, queue, sleep timer. drag songs to reorder them
+- a home page with mixes made for you, and songs you might like
+- play one song and it keeps going with stuff you'd probably like. it learns from what you play, skip and heart. got a bad
+  one? hit "not for me" and it's gone. you can turn it off too
+- an equalizer with presets like bass boost, or set it yourself
+- loud songs get turned down so everything is about the same volume
+- saves your library to a file, so you can move it between your pc and phone
+- tells you when there's a new version
 - paste a spotify or youtube playlist link and it imports it (has to be public)
 - shows what you're listening to on discord
-- on windows: an equalizer with presets like bass boost, or set it yourself
-- on android: home screen widgets, and casting to your tv or speakers
+- on android: downloading songs for offline, home screen widgets, and casting to your tv or speakers
 
 ## download
 
@@ -71,8 +77,9 @@ updates won't install anymore.
 
 ## privacy
 
-no accounts, no tracking, your library stays on your device. it talks to youtube for the music, [lrclib](https://lrclib.net)
-for lyrics, spotify when you import something from there, and github to keep yt-dlp updated on windows. discord only if you turn it on.
+no accounts, no tracking, your library stays on your device. so does what it learns about your taste. it talks to youtube for the music, [lrclib](https://lrclib.net)
+for lyrics, spotify when you import something from there, and github to look for new versions
+(and to keep yt-dlp updated on windows). discord only if you turn it on.
 
 ## thanks
 

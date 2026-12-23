@@ -22,6 +22,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         Discord.init(this)
+        Offline.init(this)
+        Sound.load(this)
+        Taste.init(this)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF9BD8FF), secondary = Color(0xFFB39CFF))) {
                 Root()
