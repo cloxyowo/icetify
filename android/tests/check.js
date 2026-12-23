@@ -5,11 +5,10 @@ const [apk, released] = process.argv.slice(2), APP = 'com.icetify', SHOTS = proc
 const adb = (...a) => execFileSync('adb', a, { encoding: 'utf8', timeout: 180000, maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'pipe'] })
 const sh = line => adb('shell', line).trim(), quiet = f => { try { return f() } catch { return '' } }
 const wait = ms => new Promise(r => setTimeout(r, ms))
-let bad = 0, good = 0, shots = 0, pid = ''
+let bad = 0, good = 0, shots = 0, pid = '', errors = []
 const ok = (name, pass, extra = '') => {
   pass ? good++ : bad++; console.log(pass ? 'ok  ' : 'BAD ', name, pass ? '' : extra)
-  // Shown on the run's page, where nobody has to sign in to read it
-  if (!pass && process.env.GITHUB_ACTIONS) console.log('::error::' + `${name}: ${extra}`.slice(0, 3000).replace(/%/g, '%25').replace(/\r/g, '').replace(/\n/g, '%0A'))
+  if (!pass) errors.push(`${name}: ${extra}`)
 }
 // Things that depend on YouTube, which often turns GitHub's computers away, are only reported
 const note = text => console.log(process.env.GITHUB_ACTIONS ? `::warning::${text}` : `note ${text}`)
@@ -80,6 +79,18 @@ function alive(when) {
   ok(`still running after ${when}`, fine, `process ${pid || '-'} is now ${now || 'gone'}\n${log.slice(0, 6000)}`)
   if (!fine) { shot('crashed'); throw Error('The rest was skipped') }
   pid = now
+}
+/** Whether Android's own system crashed and took the app with it. A crash of the app itself always counts. */
+function androidDied() {
+  const log = problems().split('\n'), whose = l => /\( *(\d+)\)/.exec(l)?.[1]
+  const own = log.filter(l => l.includes(APP)).some(l => !log.some(x => whose(x) === whose(l) && x.includes('DeadSystem')))
+  return !own && log.some(l => l.includes('FATAL EXCEPTION IN SYSTEM PROCESS'))
+}
+/** Android starts its system again by itself after a crash. */
+async function androidBack() {
+  for (let i = 0; i < 90 && !quiet(() => sh('dumpsys user')).includes('RUNNING_UNLOCKED'); i++) await wait(2000)
+  await wait(20000)
+  quiet(() => sh('input keyevent 82; wm dismiss-keyguard'))
 }
 async function open() {
   sh(`am start -W -n ${APP}/.MainActivity`)
@@ -204,4 +215,14 @@ async function main() {
   await tab('Playlists')
   await see('the library was saved', '3 songs'); shot('restarted')
 }
-main().catch(e => ok('the test got to the end', false, e.message)).then(() => { console.log(`${good} passed, ${bad} failed`); process.exit(bad ? 1 : 0) })
+const run = () => main().catch(e => ok('the test got to the end', false, e.message))
+run().then(async () => {
+  if (bad && androidDied()) {
+    note('Android itself crashed on this virtual phone, so the test starts over once')
+    good = bad = 0; errors = []; pid = ''
+    await androidBack(); await run()
+  }
+  // Shown on the run's page, where nobody has to sign in to read it
+  if (process.env.GITHUB_ACTIONS) for (const e of errors) console.log('::error::' + e.slice(0, 3000).replace(/%/g, '%25').replace(/\r/g, '').replace(/\n/g, '%0A'))
+  console.log(`${good} passed, ${bad} failed`); process.exit(bad ? 1 : 0)
+})
