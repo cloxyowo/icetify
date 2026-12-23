@@ -6,7 +6,11 @@ const adb = (...a) => execFileSync('adb', a, { encoding: 'utf8', timeout: 180000
 const sh = line => adb('shell', line).trim(), quiet = f => { try { return f() } catch { return '' } }
 const wait = ms => new Promise(r => setTimeout(r, ms))
 let bad = 0, good = 0, shots = 0, pid = ''
-const ok = (name, pass, extra = '') => { pass ? good++ : bad++; console.log(pass ? 'ok  ' : 'BAD ', name, pass ? '' : extra) }
+const ok = (name, pass, extra = '') => {
+  pass ? good++ : bad++; console.log(pass ? 'ok  ' : 'BAD ', name, pass ? '' : extra)
+  // Shown on the run's page, where nobody has to sign in to read it
+  if (!pass && process.env.GITHUB_ACTIONS) console.log('::error::' + `${name}: ${extra}`.slice(0, 3000).replace(/%/g, '%25').replace(/\r/g, '').replace(/\n/g, '%0A'))
+}
 // Things that depend on YouTube, which often turns GitHub's computers away, are only reported
 const note = text => console.log(process.env.GITHUB_ACTIONS ? `::warning::${text}` : `note ${text}`)
 function shot(name) {
@@ -191,4 +195,4 @@ async function main() {
   await tab('Playlists')
   await see('the library was saved', '3 songs'); shot('restarted')
 }
-main().catch(e => { bad++; console.log('BAD ', e.message) }).then(() => { console.log(`${good} passed, ${bad} failed`); process.exit(bad ? 1 : 0) })
+main().catch(e => ok('the test got to the end', false, e.message)).then(() => { console.log(`${good} passed, ${bad} failed`); process.exit(bad ? 1 : 0) })
