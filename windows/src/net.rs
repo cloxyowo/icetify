@@ -32,9 +32,18 @@ pub fn encode(s: &str) -> String {
 
 /// Searches the Songs section of YouTube Music.
 pub fn search(query: &str) -> Res<Tracks> {
-    let body = json!({ "context": { "client": { "clientName": "WEB_REMIX", "clientVersion": "1.20260101.01.00", "hl": "en" } },
-        "query": query, "params": "EgWKAQIIAWoMEA4QChADEAQQCRAF" }).to_string();
-    let reply = HTTP.post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+    music("search", json!({ "query": query, "params": "EgWKAQIIAWoMEA4QChADEAQQCRAF" }))
+}
+/// YouTube Music's own lists for the genres on the Browse page: the US charts, dance, hip-hop, pop and lo-fi.
+pub fn chart(genre: usize) -> Res<Tracks> {
+    let list = ["PL4fGSI1pDJn6O1LS0XSdF3RyO0Rq_LDeI", "RDCLAK5uy_kHuLGBRAcZKzBFZVa_JWqHcLC-zk1FAeU", "RDCLAK5uy_kw2wIlEv9llILhO0qoMTLsBBhmjzuibAc",
+        "RDCLAK5uy_lvsJjhLzHoBcMJgsjxa-_5_uBys41yJ74", "RDCLAK5uy_nZJzoZEBYRptA2XXskbxGTvKkevapT_F4"][genre];
+    music("browse", json!({ "browseId": format!("VL{list}") })).and_then(|t| if t.is_empty() { Err("Empty list".into()) } else { Ok(t) })
+}
+fn music(path: &str, mut body: Value) -> Res<Tracks> {
+    body["context"] = json!({ "client": { "clientName": "WEB_REMIX", "clientVersion": "1.20260101.01.00", "hl": "en" } });
+    let body = body.to_string();
+    let reply = HTTP.post(format!("https://music.youtube.com/youtubei/v1/{path}?prettyPrint=false"))
         .header("Content-Type", "application/json").header("Origin", "https://music.youtube.com").send(&body)
         .and_then(|r| r.into_body().with_config().limit(32 << 20).read_to_vec()).map_err(|e| e.to_string())?;
     let mut found: Tracks = vec![];

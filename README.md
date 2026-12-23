@@ -26,9 +26,9 @@ if you still have the old electron version, uninstall that first. your playlists
 
 ## discord
 
-click "Discord status" in the app and turn it on. discord has to be running on the same pc.
+on windows it's a switch in the settings. discord has to be running on the same pc.
 
-on android it also wants an application id, you can make one on
+on android it's "Discord status" in the player, and it also wants an application id. you can make one on
 [discord.com/developers](https://discord.com/developers/applications).
 
 ## building
@@ -61,7 +61,7 @@ there are tests: `cargo test`, and `node tests/check.js` which clicks through th
 <summary>how to do a release (mostly so i don't forget)</summary>
 
 bump the version in `windows/Cargo.toml` and `android/app/build.gradle.kts`, and `versionCode` in the second one. push a tag
-like `v0.13.0`. github builds everything and makes a draft release, then just publish it.
+like `v0.14.0`. github builds everything and makes a draft release, then just publish it.
 
 needs the `SIGNING_KEY` secret: the android keystore in base64, alias `androiddebugkey`, password `android`. don't lose it or
 updates won't install anymore.

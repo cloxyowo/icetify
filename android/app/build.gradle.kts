@@ -12,8 +12,8 @@ android {
         applicationId = "com.icetify"
         minSdk = 29
         targetSdk = 37
-        versionCode = 13
-        versionName = "0.13.0"
+        versionCode = 14
+        versionName = "0.14.0"
         if (discordSdk) externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_shared" } }
     }
     // The key is the one in ~/.android; release.yml puts the real one there

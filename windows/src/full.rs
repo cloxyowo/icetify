@@ -54,7 +54,7 @@ impl App {
         self.ui.glass.pane(c, r, 34.0);
         self.marquee(c, 2, &t.title, font(22.0, 700), at(x + 20.0, r.top + 18.0, 314.0, 29.0));
         self.artist(c, &t, x + 20.0, r.top + 48.0, 314.0, font(16.0, 400), DIM);
-        self.heart(c, id("heart", 2), &t, x + 361.0, r.top + 44.0);
+        self.heart(c, id("heart", 2), &t, x + 361.0, r.top + 44.0, 1.0);
         self.seekbar(c, at(x + 20.0, r.top + 75.7, 360.0, 21.0), 1);
         let now = match self.seek_to() { Some(p) => p as f64 * self.duration, None => self.position() };
         let time = font(12.0, 400).digits();
@@ -89,11 +89,14 @@ impl App {
         pills.push(("Earlier".into(), false, Act::Shift(0.5)));
         pills.push(("Later".into(), false, Act::Shift(-0.5)));
         let o = self.offset();
-        if o != 0.0 { pills.push((format!("Reset {o}s"), false, Act::Shift(0.0))) }
+        if o != 0.0 { pills.push(("Reset".into(), false, Act::Shift(0.0))) }
         let (mut x, mut y) = (r.left, r.top);
         for (label, on, act) in pills {
             let wide = self.ui.pill_width(&label);
-            if x + wide > r.right - 46.0 && x > r.left { x = r.left; y += 45.0 }
+            // The timing buttons are a group of their own
+            let apart = if matches!(act, Act::Shift(by) if by > 0.0) { 13.0 } else { 0.0 };
+            if x + apart + wide > r.right - 42.0 && x > r.left { x = r.left; y += 45.0 }
+            else if apart > 0.0 { c.draw_rect(at(x + 2.0, y + 9.0, 1.0, 19.0), &fill(white(0.25))); x += apart }
             self.ui.pill(c, at(x, y, wide, 37.0), &label, on, act);
             x += wide + 8.0;
         }
@@ -322,7 +325,7 @@ impl App {
         if self.dialog_open { self.ui.hits.clear(); self.ui.areas.clear(); self.ui.hit(all, id("backdrop", 0), Act::CloseDialog, "") }
         let wide = 400f32.min(0.9 * w);
         let long = self.sheet_body(None, 0.0, 0.0, wide - 40.0);
-        let tall = long.min(0.7 * h);
+        let tall = long.min(0.8 * h);
         let r = at((w - wide) / 2.0, (h - tall - 40.0) / 2.0 + if self.ui.calm { 0.0 } else { 70.0 * (1.0 - up) }, wide, tall + 40.0);
         let below = self.ui.hits.len();
         self.ui.wall(r);
@@ -349,6 +352,7 @@ impl App {
                 c.restore_to_count(n);
                 self.thumb(c, Area::Dialog, area);
                 self.ui.clip = at(0.0, 0.0, 9999.0, 9999.0);
+                self.ui.button(c, id("shut", 0), Icon::Close, r.right - 30.0 - room, r.top + 32.0, 34.0, 20.0, (DIM, WHITE), Act::CloseDialog, "Close");
             });
         });
         if !self.dialog_open { self.ui.hits.truncate(below) }
@@ -358,7 +362,7 @@ impl App {
         let mut y = top;
         let Some(dialog) = self.dialog.take() else { return 0.0 };
         let title = |app: &mut App, text: &str, y: &mut f32| {
-            let t = app.ui.lines(text, font(17.0, 700), w, 3, 23.0);
+            let t = app.ui.lines(text, font(17.0, 700), w - 36.0, 3, 23.0);
             if let Some(c) = c { t.draw(c, x, *y, WHITE) }
             *y += t.h + 14.0;
         };
@@ -366,8 +370,8 @@ impl App {
             Dialog::Menu(t) => {
                 if let Some(c) = c {
                     self.art(c, id("menu", &t.id), at(x, y, 54.0, 54.0), 16.0, &t.art, 1.0);
-                    self.ui.cut(&t.title, font(14.0, 700), w - 66.0).draw(c, x + 66.0, y + 9.0, WHITE);
-                    self.artist(c, t, x + 66.0, y + 28.0, w - 66.0, font(13.0, 400), DIM);
+                    self.ui.cut(&t.title, font(14.0, 700), w - 102.0).draw(c, x + 66.0, y + 9.0, WHITE);
+                    self.artist(c, t, x + 66.0, y + 28.0, w - 102.0, font(13.0, 400), DIM);
                 }
                 y += 72.0;
                 for (label, act) in [("Play next".to_string(), Act::PlayNext), ("Add to queue".into(), Act::AddToQueue), (format!("More from {}", t.artist), Act::MoreFrom)] {
@@ -375,17 +379,20 @@ impl App {
                     y += 41.0;
                 }
                 y += 10.0;
-                if !self.lib.playlists.is_empty() {
-                    if let Some(c) = c { c.draw_rect(at(x, y, w, 1.0), &fill(white(0.12))); }
-                    y += 9.0;
-                    let names: Vec<String> = self.lib.playlists.iter().map(|p| p.name.clone()).collect();
-                    for name in names { self.action(c, at(x, y, w, 41.0), &format!("Add to {name}"), Act::AddTo(name)); y += 41.0 }
-                    y += 10.0;
+                if let Some(c) = c {
+                    c.draw_rect(at(x, y, w, 1.0), &fill(white(0.12)));
+                    self.ui.text("Add to playlist", font(12.0, 700)).draw(c, x + 14.0, y + 14.0, DIM);
                 }
+                y += 36.0;
+                let names: Vec<String> = self.lib.playlists.iter().map(|p| p.name.clone()).collect();
+                for name in names { self.action(c, at(x, y, w, 41.0), &name, Act::AddTo(name.clone())); y += 41.0 }
+                if !self.lib.playlists.is_empty() { y += 8.0 }
                 self.type_box(c, at(x, y, w, 43.0), "New playlist");
                 y += 53.0;
-                if let Some(c) = c { self.ui.pill(c, at(x, y, w, 37.0), "Create and add", true, Act::Create) }
-                y += 47.0;
+                if !self.typed.text.trim().is_empty() {
+                    if let Some(c) = c { self.ui.pill(c, at(x, y, w, 37.0), "Create and add", true, Act::Create) }
+                    y += 47.0;
+                }
             }
             Dialog::Delete => {
                 let name = self.open.clone().unwrap_or_default();
@@ -394,31 +401,42 @@ impl App {
                 y += 47.0;
             }
             Dialog::Import { busy, note } => {
-                title(self, "Import playlist", &mut y);
-                self.type_box(c, at(x, y, w, 43.0), "Spotify or YouTube link");
+                title(self, "Add a playlist", &mut y);
+                self.type_box(c, at(x, y, w, 43.0), "Name or link");
                 y += 53.0;
                 let t = self.ui.lines(note, font(13.0, 400), w, 4, 18.2);
                 if let Some(c) = c { t.draw(c, x, y, DIM) }
                 y += t.h + 10.0;
                 if let Some(c) = c {
                     let r = at(x, y, w, 37.0);
-                    faded(c, r.with_outset((4.0, 4.0)), if *busy { 0.6 } else { 1.0 }, || self.ui.pill(c, r, if *busy { "Importing…" } else { "Import" }, true, Act::Import));
+                    faded(c, r.with_outset((4.0, 4.0)), if *busy { 0.6 } else { 1.0 }, || self.ui.pill(c, r, if *busy { "Importing…" } else if is_link(&self.typed.text) { "Import" } else { "Create" }, true, Act::Import));
                 }
                 y += 47.0;
             }
-            Dialog::Discord => {
-                title(self, "Discord status", &mut y);
-                let on = self.lib.discord;
-                if let Some(c) = c { self.ui.pill(c, at(x, y, w, 37.0), "Show what I'm listening to", on, Act::DiscordOn) }
-                y += 47.0;
-                let t = self.ui.lines(self.discord_note(), font(13.0, 400), w, 2, 18.2);
-                if let Some(c) = c { t.draw(c, x, y, DIM) }
-                y += t.h + 10.0;
+            Dialog::Settings => {
+                title(self, "Settings", &mut y);
+                if let Some(c) = c { self.switch(c, at(x, y, w, 44.0), "Show my songs on Discord", self.lib.discord, Act::DiscordOn) }
+                y += 46.0;
+                for (text, gap) in [(self.discord_note(), 18.0), (concat!("Icetify ", env!("CARGO_PKG_VERSION")), 10.0)] {
+                    let t = self.ui.lines(text, font(13.0, 400), w, 2, 18.2);
+                    if let Some(c) = c { t.draw(c, x, y, DIM) }
+                    y += t.h + gap;
+                }
             }
         }
-        if let Some(c) = c { self.ui.pill(c, at(x, y, w, 37.0), "Close", false, Act::CloseDialog) }
         self.dialog = Some(dialog);
-        y + 37.0 - top
+        y - 10.0 - top
+    }
+    fn switch(&mut self, c: &Canvas, r: Rect, label: &str, on: bool, act: Act) {
+        let i = id("switch", label);
+        let (over, t) = (self.ui.hover(i), self.ui.spring(id("switch", i), on as u8 as f32, PRESS));
+        let lit = self.ui.fade(id("lit", i), on as u8 as f32, 0.2);
+        self.ui.cut(label, font(15.0, 600), r.width() - 64.0).draw(c, r.left, r.top + 12.0, WHITE);
+        let b = at(r.right - 48.0, r.center_y() - 14.0, 48.0, 28.0);
+        c.draw_rrect(round(b, 14.0), &fill(blend(white(0.18 + 0.08 * over), ICE, lit)));
+        c.draw_circle((b.left + 14.0 + 20.0 * t, b.center_y()), 10.0, &fill(blend(WHITE, INK, lit)));
+        self.ui.outline(c, i, b, 14.0);
+        self.ui.hit(r, i, act, "");
     }
     fn action(&mut self, c: Option<&Canvas>, r: Rect, label: &str, act: Act) {
         let Some(c) = c else { return };

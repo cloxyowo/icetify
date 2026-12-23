@@ -116,7 +116,7 @@ impl App {
         self.ui.glass.pane(c, r, 28.0);
         self.ui.wall(r);
         self.brand(c, r.left + 18.0, 59.5);
-        let area = at(r.left + 14.0, 111.0, r.width() - 28.0, r.bottom - 110.0 - 111.0);
+        let area = at(r.left + 14.0, 111.0, r.width() - 28.0, r.bottom - 65.0 - 111.0);
         let long = 168.0 + self.lists.total();
         let mut places = std::mem::take(&mut self.places);
         self.ui.busy |= places.step(long - area.height(), self.ui.now, self.ui.calm);
@@ -140,6 +140,8 @@ impl App {
             });
         }
         self.ui.text("Playlists", font(12.0, 700)).draw(c, area.left + 12.0, y + 144.0, DIM);
+        self.ui.button(c, id("plus", 0), Icon::Plus, area.left + w - 22.0, y + 151.0, 32.0, 20.0, (DIM, WHITE), Act::ImportDialog, "New playlist or import");
+        if lists.all.is_empty() { self.ui.cut("Press + to add one", font(13.0, 400), w - 24.0).draw(c, area.left + 12.0, y + 174.0, white(0.45)) }
         let (now, calm) = (self.ui.now, self.ui.calm);
         for (name, p) in lists.leaving.iter().map(|l| (&l.0, Pose { y: l.1, ..leaving(l.2, now) })).chain(lists.all.iter().map(|l| (&l.item, l.pose(now, calm)))) {
             self.ui.busy |= p.busy;
@@ -158,8 +160,11 @@ impl App {
         c.restore_to_count(n);
         self.thumb(c, Area::Places, area);
         self.ui.clip = at(0.0, 0.0, 9999.0, 9999.0);
-        self.ui.pill(c, at(area.left, r.bottom - 100.0, area.width(), 37.0), "Import playlist", true, Act::ImportDialog);
-        self.ui.pill(c, at(area.left, r.bottom - 55.0, area.width(), 37.0), "Discord status", false, Act::DiscordDialog);
+        let r = at(area.left, r.bottom - 56.0, area.width(), 42.0);
+        self.tab_button(c, r, false, Act::Settings, |app, color| {
+            app.ui.icon(c, Icon::Gear, r.left + 24.0, r.top + 21.0, 20.0, color);
+            app.ui.text("Settings", SEMI).draw(c, r.left + 46.0, r.top + 11.5, color);
+        });
     }
     fn tab_button(&mut self, c: &Canvas, r: Rect, on: bool, act: Act, draw: impl FnOnce(&mut App, Color4f)) {
         let i = id("tab", format!("{act:?}"));
@@ -287,11 +292,10 @@ impl App {
     fn hero_buttons(&mut self) -> Vec<(&'static str, Act)> {
         let mut out = vec![];
         if !self.tracks.all.is_empty() { out.push(("Play", Act::PlayAll)); out.push(("Shuffle", Act::ShuffleAll)) }
-        if self.tab == Tab::Playlist { out.push(("Delete playlist", Act::DeleteDialog)) }
         out
     }
     fn hero_height(&mut self, w: f32) -> f32 {
-        let text = self.hero_title(w).h + 37.0 + if self.hero_buttons().is_empty() { 0.0 } else { 37.0 };
+        let text = self.hero_title(w).h + 37.0 + if self.hero_buttons().is_empty() && self.tab != Tab::Playlist { 0.0 } else { 37.0 };
         28.0 + text.max(148.0)
     }
     /// Large cover, name and buttons above favorites, recent songs and playlists.
@@ -311,7 +315,7 @@ impl App {
         let t = self.ui.run(self.head_at + 0.06, SLIDE);
         let (title, buttons) = (self.hero_title(w), self.hero_buttons());
         let count = self.ui.text(&songs(self.tracks.all.len()), font(14.0, 400));
-        let mut y = end - title.h - 37.0 - if buttons.is_empty() { 0.0 } else { 37.0 };
+        let mut y = end - title.h - 37.0 - if buttons.is_empty() && self.tab != Tab::Playlist { 0.0 } else { 37.0 };
         faded(c, at(x, y - 10.0, w, 200.0), t.min(1.0), || {
             let mut x = r.right + 22.0 - 24.0 * (1.0 - t);
             title.draw(c, x, y, WHITE);
@@ -323,6 +327,7 @@ impl App {
                 self.ui.pill(c, at(x, y, wide, 37.0), label, label == "Play", act);
                 x += wide + 8.0;
             }
+            if self.tab == Tab::Playlist { self.ui.button(c, id("trash", 0), Icon::Trash, x + 18.5, y + 18.5, 37.0, 20.0, (DIM, WHITE), Act::DeleteDialog, "Delete playlist") }
         });
     }
     #[allow(clippy::too_many_arguments)]
@@ -350,22 +355,29 @@ impl App {
             match kind {
                 Kind::Queue => icons.push((close, Act::Dequeue(n), "Remove from queue")),
                 _ => {
-                    if self.tab == Tab::Playlist && !self.searching() { icons.push((close, Act::Unlist(t.id.clone()), "Remove from playlist")) }
                     icons.push(((Icon::More, 20.0, quiet), Act::Menu(t.clone()), "More options"));
+                    if self.tab == Tab::Playlist && !self.searching() { icons.push((close, Act::Unlist(t.id.clone()), "Remove from playlist")) }
                 }
             }
+            // Only the dots and the hearts of favorites are always there, the rest appears under the mouse
+            let near = self.ui.over(i) || (0..2).any(|j| self.ui.focused(id("rowicon", (i, j)))) || self.ui.focused(id("heart", key));
+            let near = self.ui.fade(id("near", key), near as u8 as f32, 0.2);
             for (j, ((icon, size, colors), act, tip)) in icons.into_iter().enumerate() {
+                let shown = if icon == Icon::Close { near } else { 1.0 };
+                let colors = (Color4f { a: colors.0.a * shown, ..colors.0 }, Color4f { a: colors.1.a * shown, ..colors.1 });
                 self.ui.button(c, id("rowicon", (i, j)), icon, right - 19.0, y + 35.0, 38.0, size, colors, if kind == Kind::Gone { Act::None } else { act }, tip);
                 right -= 50.0;
+                if j == 0 && kind != Kind::Queue { self.heart(c, id("heart", key), t, right - 19.0, y + 35.0, near); right -= 50.0 }
             }
-            if kind != Kind::Queue { self.heart(c, id("heart", key), t, right - 19.0, y + 35.0); right -= 50.0 }
             let wide = right - x - 74.0;
             self.ui.cut(&t.title, BOLD, wide).draw(c, x + 74.0, y + 17.0, blend(WHITE, ICE, lit));
             self.artist(c, t, x + 74.0, y + 36.0, wide, SMALL, DIM);
         }));
         self.ui.outline(c, i, r.with_inset((3.0, 3.0)), 19.0);
     }
-    pub fn heart(&mut self, c: &Canvas, i: u64, t: &Arc<Track>, x: f32, y: f32) {
+    /// `shown` is how visible the heart is while the song is not a favorite.
+    #[allow(clippy::too_many_arguments)]
+    pub fn heart(&mut self, c: &Canvas, i: u64, t: &Arc<Track>, x: f32, y: f32, shown: f32) {
         let on = self.liked(&t.id);
         let lit = self.ui.fade(id("lit", i), on as u8 as f32, 0.25);
         let since = (self.ui.now - self.beat.1) as f32;
@@ -374,7 +386,7 @@ impl App {
             if since < 0.11 + back.seconds() { self.ui.busy = true }
             if since < 0.11 { 1.0 + 0.45 * since / 0.11 } else { 1.0 + 0.45 * (1.0 - back.at(since - 0.11)) }
         };
-        let colors = (blend(white(0.35), PINK, lit), blend(white(0.7), PINK, lit));
+        let colors = (blend(white(0.35 * shown), PINK, lit), blend(white(0.7 * shown), PINK, lit));
         let tip = if on { "Remove from favorites" } else { "Add to favorites" };
         scaled(c, grown, Point::new(x, y), || self.ui.button(c, i, Icon::Heart, x, y, 38.0, 20.0, colors, Act::Heart(t.clone()), tip));
     }
@@ -433,7 +445,7 @@ impl App {
         }
         let offline = browsing && self.status == Status::Offline;
         let text = if offline { "Couldn't load songs. Check your connection." } else if browsing { "No songs found" }
-            else if self.tab == Tab::Playlist { "Add songs with the three dots" } else { "Songs you like and play show up here" };
+            else if self.tab == Tab::Playlist { "Add songs with the three dots" } else if self.tab == Tab::Favorites { "Songs you give a heart show up here" } else { "Songs you play show up here" };
         let seen = self.ui.fade_from(id("note", (text, self.scene.as_str())), 0.0, 1.0, 0.3);
         let t = self.ui.cut(text, font(14.0, 400), w - 40.0);
         faded(c, at(x, y, w, 200.0), seen, || {
@@ -492,7 +504,7 @@ impl App {
         self.ui.wall(r);
         let Some(t) = self.current() else { return };
         let (x, w) = (r.left + 14.0, r.width() - 28.0);
-        let d = w.min(h * if h <= 610.0 { 0.18 } else if h <= 740.0 { 0.28 } else { 0.38 });
+        let d = w.min(h * if h <= 610.0 { 0.18 } else if h <= 740.0 { 0.26 } else { 0.28 });
         let i = id("cover", 0);
         let goal = if !self.playing { 0.88 } else if self.ui.over(i) { 1.02 } else { 1.0 };
         let s = self.ui.spring(id("cover", 1), goal, ART);
@@ -505,15 +517,8 @@ impl App {
         let mut y = r.top + 18.0 + d + 10.0;
         self.marquee(c, 1, &t.title, font(20.0, 700), at(x, y, w - 46.0, 27.0));
         self.artist(c, &t, x, y + 27.0, w - 46.0, SMALL, DIM);
-        self.heart(c, id("heart", 1), &t, x + w - 19.0, y + 22.0);
-        y += 54.0;
-        let wide = self.ui.pill_width("Lyrics");
-        self.ui.pill(c, at(x, y, wide, 37.0), "Lyrics", false, Act::OpenFull);
-        let label = self.sleep_at.map_or("Sleep timer".into(), |t| format!("Sleep in {} min", ((t - self.ui.now) / 60.0).ceil().max(1.0)));
-        if self.sleep_at.is_some() { self.ui.later(5.0) }
-        let wide2 = self.ui.pill_width(&label);
-        self.ui.pill(c, at(x + wide + 8.0, y, wide2, 37.0), &label, self.sleep_at.is_some(), Act::Sleep);
-        y += 53.0;
+        self.heart(c, id("heart", 1), &t, x + w - 19.0, y + 22.0, 1.0);
+        y += 60.0;
         self.ui.text("Queue", font(17.0, 700)).draw(c, x, y, WHITE);
         y += 32.0;
 
@@ -618,6 +623,15 @@ impl App {
         let wide = if narrow { 70.0 } else { 110.0 };
         let bar = at(r.right - 22.0 - wide, r.top + 38.0, wide, 20.0);
         self.ui.icon(c, Icon::Volume, bar.left - 20.0, r.top + 48.0, 20.0, DIM);
+        let left = self.sleep_at.map(|t| ((t - self.ui.now) / 60.0).ceil().max(1.0));
+        let (m, on) = (Point::new(bar.left - 62.0, r.top + 48.0), left.is_some());
+        self.ui.button(c, id("sleep", 0), Icon::Moon, m.x, m.y, 38.0, 20.0, if on { (ICE, ICE) } else { (DIM, WHITE) }, Act::Sleep, "Sleep timer");
+        if let Some(left) = left {
+            self.ui.later(5.0);
+            let t = self.ui.text(&format!("{left}m"), font(10.0, 700));
+            t.draw(c, m.x - t.w / 2.0, m.y + 15.0, ICE);
+        }
+        self.ui.button(c, id("words", 0), Icon::Lines, bar.left - 102.0, m.y, 38.0, 22.0, (DIM, WHITE), Act::OpenFull, "Lyrics");
         self.slider(c, bar, id("volume", 0), self.lib.volume as f32, Act::Volume(bar.left, bar.width()), matches!(self.drag, Drag::Volume(..)));
     }
     fn times(&mut self) -> (String, String) {

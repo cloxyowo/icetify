@@ -16,7 +16,7 @@ pub enum Status { Ready, Loading, Offline }
 pub enum Area { View, Places, Queue, Lines, Dialog }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum WordsAre { Loading, Failed, Missing, Ready }
-pub enum Dialog { Menu(Arc<Track>), Delete, Import { busy: bool, note: &'static str }, Discord }
+pub enum Dialog { Menu(Arc<Track>), Delete, Import { busy: bool, note: &'static str }, Settings }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Drag { None, Seek(f32, f32), Volume(f32, f32), Swipe(f32), Thumb(Area, f32, f32, f32), Select(f32) }
 
@@ -25,12 +25,12 @@ pub enum Act {
     None, Logo, Go(Tab), OpenList(Arc<str>), ImportDialog, Genre(usize), Clear, Search, Row(usize), Heart(Arc<Track>), Menu(Arc<Track>), Unlist(String),
     PlayAll, ShuffleAll, DeleteDialog, Retry, OpenFull, CloseFull, Sleep, QueueRow(usize), Dequeue(usize), Shuffle, Previous, Toggle, Next, Repeat,
     Seek(f32, f32), Volume(f32, f32), Style(&'static str), Shift(f64), Line(f64), RetryLyrics, Swipe, Thumb(Area, f32, f32), CloseDialog, PlayNext, AddToQueue,
-    MoreFrom, AddTo(String), Type, Create, DeleteList, Import, DiscordDialog, DiscordOn, Minimize, Maximize, Quit,
+    MoreFrom, AddTo(String), Type, Create, DeleteList, Import, Settings, DiscordOn, Minimize, Maximize, Quit,
 }
 
 pub const GENRES: [&str; 5] = ["Trending", "Electronic", "Hip-Hop/Rap", "Pop", "Lo-Fi"];
 pub const STYLES: [&str; 5] = ["Glow", "Bounce", "Wave", "Rise", "Typewriter"];
-pub const PUBLIC: &str = "The playlist must be public or unlisted. Spotify gives about the first 100 songs.";
+pub const PUBLIC: &str = "Type a name for an empty playlist, or paste a link to import one. It has to be public; Spotify gives about the first 100 songs.";
 pub const SEARCH: u64 = 1;
 pub const TYPED: u64 = 2;
 
@@ -58,6 +58,8 @@ pub struct App {
     pick: (String, String), pub ahead: (String, f64, bool),
 }
 
+/// Whether something typed is meant as the address of a playlist, not its name.
+pub fn is_link(s: &str) -> bool { ["://", "spotify:", "spotify.com", "youtube.com", "youtu.be"].iter().any(|p| s.contains(p)) }
 pub fn random(n: usize) -> usize { std::collections::hash_map::RandomState::new().build_hasher().finish() as usize % n.max(1) }
 fn is(t: &Arc<Track>, id: &str) -> bool { t.id == id }
 
@@ -156,9 +158,9 @@ impl App {
     fn find(&mut self) {
         self.search_run += 1;
         let (run, query) = (self.search_run, self.search.text.trim().to_string());
-        let query = if !query.is_empty() { query } else if self.genre == 0 { "top hits".into() } else { format!("{} hits", GENRES[self.genre]) };
         self.online.clear(); self.status = Status::Loading; self.images.retry(); self.touch();
-        self.work(move || Msg::Found(run, net::search(&query)));
+        let genre = self.genre;
+        self.work(move || Msg::Found(run, if query.is_empty() { net::chart(genre).or_else(|_| net::search(&format!("{} hits", GENRES[genre]))) } else { net::search(&query) }));
     }
     fn typed_search(&mut self) { self.search_run += 1; self.typing = Some(self.now() + 0.4) }
 
@@ -291,13 +293,7 @@ impl App {
                 let Some(Dialog::Import { busy, note }) = &mut self.dialog else { return };
                 *busy = false;
                 match found {
-                    Ok(mut p) => {
-                        let (base, mut n) = (p.name.clone(), 2);
-                        while self.lib.playlists.iter().any(|x| x.name == p.name) { p.name = format!("{base} ({n})"); n += 1 }
-                        let name: Arc<str> = p.name.as_str().into();
-                        self.lib.playlists.push(p);
-                        self.persist(); self.close_dialog(); self.go(Tab::Playlist, Some(name));
-                    }
+                    Ok(p) => self.add_list(p),
                     Err(e) => {
                         *note = if e.starts_with("Paste a") { "Paste a Spotify or YouTube playlist link" } else { "Couldn't import that playlist" };
                         self.ui.focus = TYPED; self.typed.anchor = 0; self.typed.caret = self.typed.text.len(); // ready to paste another one
@@ -381,6 +377,13 @@ impl App {
         if let Some(p) = self.lib.playlists.iter_mut().find(|p| p.name == name) { if !p.tracks.iter().any(|x| x.id == t.id) { p.tracks.push(t) } }
         self.persist(); self.close_dialog(); self.say(format!("Added to {name}"));
     }
+    fn add_list(&mut self, mut p: Playlist) {
+        let (base, mut n) = (p.name.clone(), 2);
+        while self.lib.playlists.iter().any(|x| x.name == p.name) { p.name = format!("{base} ({n})"); n += 1 }
+        let name: Arc<str> = p.name.as_str().into();
+        self.lib.playlists.push(p);
+        self.persist(); self.close_dialog(); self.go(Tab::Playlist, Some(name));
+    }
     fn snowfall(&mut self) {
         self.flakes.clear();
         let r = || random(10_000) as f32 / 10_000.0;
@@ -429,21 +432,28 @@ impl App {
             Act::Sleep => {
                 let left = self.sleep_at.map_or(0.0, |t| ((t - self.now()) / 60.0).ceil());
                 self.sleep_at = [15.0, 30.0, 45.0, 60.0].into_iter().find(|m| *m > left).map(|m| self.now() + m * 60.0);
+                match self.sleep_at { Some(t) => { let m = ((t - self.now()) / 60.0).round(); self.say(format!("Music stops in {m} minutes")) } None => self.say("Sleep timer off") }
             }
             Act::Style(s) => { self.lib.style = s.into(); self.persist(); let at = self.lined.pos; self.new_words(); self.lined.jump(at) }
-            Act::Shift(by) => if let Some(t) = self.current() { let o = if by == 0.0 { 0.0 } else { self.offset() + by }; self.lib.offsets.insert(t.id.clone(), o); self.persist() },
+            Act::Shift(by) => if let Some(t) = self.current() {
+                let o = if by == 0.0 { 0.0 } else { self.offset() + by };
+                self.lib.offsets.insert(t.id.clone(), o); self.persist();
+                self.say(if o == 0.0 { "Lyrics are back in time".into() } else { format!("Lyrics {}s {}", o.abs(), if o > 0.0 { "earlier" } else { "later" }) })
+            },
             Act::Line(at) => if self.loaded.is_some() { let to = (at - self.offset()).max(0.0); self.browse_until = 0.0; self.seek(to) },
             Act::RetryLyrics => self.load_words(),
             Act::ImportDialog => self.show(Dialog::Import { busy: false, note: PUBLIC }),
             Act::DeleteDialog => self.show(Dialog::Delete),
-            Act::DiscordDialog => self.show(Dialog::Discord),
+            Act::Settings => self.show(Dialog::Settings),
             Act::DiscordOn => { self.lib.discord = !self.lib.discord; self.says = "Connecting…"; self.persist() }
             Act::Menu(t) => self.show(Dialog::Menu(t)),
             Act::CloseDialog => self.close_dialog(),
             Act::DeleteList => { let open = self.open.clone(); self.lib.playlists.retain(|p| Some(p.name.as_str()) != open.as_deref()); self.persist(); self.close_dialog(); self.go(Tab::Browse, None) }
             Act::Import => if let Some(Dialog::Import { busy, .. }) = &mut self.dialog {
                 let link = self.typed.text.trim().to_string();
-                if !*busy && !link.is_empty() { *busy = true; self.work(move || Msg::Imported(net::import(&link))) }
+                if *busy || link.is_empty() { return }
+                if is_link(&link) { *busy = true; self.work(move || Msg::Imported(net::import(&link))) }
+                else { self.add_list(Playlist { name: link, ..Default::default() }) }
             },
             Act::PlayNext | Act::AddToQueue | Act::MoreFrom | Act::AddTo(_) | Act::Create => {
                 let Some(Dialog::Menu(t)) = &self.dialog else { return };

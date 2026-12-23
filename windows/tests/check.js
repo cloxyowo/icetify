@@ -77,7 +77,7 @@ const groups = {
     const no = discord('d'); no.refuse = true; await no.start()
     const bad = await run('discordbad', `${play}until discord Discord doesn't know Icetify anymore\nstate a`, { data: lib({ discord: true }), env: { ICETIFY_DISCORD: no.pipe } }); no.stop()
     ok('discord refuses the app', bad.s.a.discord.includes("doesn't know") && bad.s.a.playing && no.got.length === 0, bad.s.a.discord)
-    const { s, saved } = await run('discordset', `${play}tap DiscordDialog\nwait 300\nstate open\ntap DiscordOn\nuntil discord Showing on Discord\nstate on\ntap DiscordOn\nwait 1200\nstate out\ntap DiscordOn\nuntil discord Showing on Discord\nkey Escape\nwait 600`, { env })
+    const { s, saved } = await run('discordset', `${play}tap Settings\nwait 300\nstate open\ntap DiscordOn\nuntil discord Showing on Discord\nstate on\ntap DiscordOn\nwait 1200\nstate out\ntap DiscordOn\nuntil discord Showing on Discord\nkey Escape\nwait 600`, { env })
     ok('discord settings', s.open.dialog && s.open.discord === 'Off' && s.on.discord.startsWith('Showing') && s.out.discord === 'Off' && d.got.length === 2 && d.left === 2 && saved.discord === true, [s.on?.discord, s.out?.discord, d.got.length, d.left, saved.discord])
     d.stop()
     setTimeout(late.start, 5000)
@@ -90,11 +90,11 @@ const groups = {
     const env = { ICETIFY_SLOW: '3000' }, six = lib({ queue: list(6), shuffle: true })
     const [a, b, c] = await Promise.all([
       run('ahead', `${play}until ahead Song0000003\nwait 3500\ntap Next song\nwait 1200\nstate next\ntap Next song\nwait 1200\nstate rushed\nuntil loading false\nstate late`, { env }),
-      run('aheadmix', `wait 6500\ntap Toggle\nwait 1200\nstate first\nwait 5000\nstate plan\ntap Next song\nwait 1200\nstate next`, { data: six, env }),
+      run('aheadmix', `wait 6500\ntap Toggle\nwait 2500\nstate first\nwait 5000\nstate plan\ntap Next song\nwait 1200\nstate next`, { data: six, env }),
       run('aheadwait', `${play}wait 2000\ntap Next song\nwait 200\nstate early\nwait 2500\nstate waited`, { env })])
     ok('next song is ready', a.s.next.index === 3 && a.s.next.playing && !a.s.next.loading, a.s.next)
     ok('skipping on still works', a.s.rushed.index === 4 && a.s.rushed.loading && a.s.late.index === 4 && a.s.late.playing, [a.s.rushed.index, a.s.rushed.loading, a.s.late.index])
-    ok('last song of the last time is ready', b.s.first.index === 0 && b.s.first.playing && !b.s.first.loading, [b.s.first.loading, b.s.first.ahead])
+    ok('last song of the last time is ready', b.s.first.index === 0 && b.s.first.playing && !b.s.first.loading, [b.s.first.loading, b.s.first.loaded, b.s.first.at])
     ok('shuffled song is ready', b.s.next.index !== 0 && b.s.next.loaded === b.s.plan.ahead && !b.s.next.loading, [b.s.plan.ahead, b.s.next.loaded, b.s.next.loading])
     ok('a song on its way is not asked for twice', a.s.next.playing && c.s.early.loading && c.s.waited.index === 3 && c.s.waited.playing && !c.s.waited.loading, [c.s.early.loading, c.s.waited.loading])
   },
@@ -186,8 +186,9 @@ click 600 20\nkey Tab\nkey Tab\nstate ring\nkey Enter\nwait 100\nstate entered\n
     ok('a damaged library is kept aside', fs.existsSync(path.join(hurt.dir, 'library.json.damaged')) && hurt.s.a.favorites.length === 0)
   },
   async import() {
-    const { s } = await run('import', `tap ImportDialog\nwait 300\ntype https://example.com/x\ntap Import\nwait 300\nstate wrong\nkey Ctrl+a\ntype https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=x\nkey Enter\nuntil dialog false\nwait 600\nstate got`)
+    const { s } = await run('import', `tap ImportDialog\nwait 300\ntype https://example.com/x\ntap Import\nwait 300\nstate wrong\nkey Ctrl+a\ntype https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=x\nkey Enter\nuntil dialog false\nwait 600\nstate got\ntap ImportDialog\nwait 300\ntype Mix\nkey Enter\nwait 500\nstate made`)
     ok('a wrong link is refused', s.wrong.dialog && s.wrong.playlists.length === 1)
+    ok('a name makes an empty playlist', s.made.open === 'Mix (2)' && s.made.playlists.length === 3 && !s.made.dialog && s.made.rows.length === 0, s.made.playlists)
     ok('a Spotify playlist arrives', s.got.playlists.length === 2 && s.got.playlists[1][1] > 20 && s.got.open === s.got.playlists[1][0] && s.got.rows.length > 20, s.got.playlists)
   },
   async calm() {
