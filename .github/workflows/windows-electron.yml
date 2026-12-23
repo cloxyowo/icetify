@@ -1,0 +1,25 @@
+# The older Windows app; only built by hand
+name: Windows (Electron)
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  installer:
+    runs-on: windows-latest
+    defaults:
+      run: { working-directory: windows-electron, shell: pwsh }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Get yt-dlp and Deno
+        run: |
+          New-Item -ItemType Directory -Force bin | Out-Null
+          Invoke-WebRequest https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe -OutFile bin/yt-dlp.exe
+          Invoke-WebRequest https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip -OutFile deno.zip
+          Expand-Archive deno.zip bin -Force
+      - run: npm install
+      - run: npm run dist
+      - uses: actions/upload-artifact@v4
+        with: { name: windows-electron, path: windows-electron/dist/*.exe, if-no-files-found: error }

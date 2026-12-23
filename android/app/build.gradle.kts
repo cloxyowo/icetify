@@ -13,9 +13,11 @@ android {
         minSdk = 29
         targetSdk = 37
         versionCode = 13
-        versionName = "0.13"
+        versionName = "0.13.0"
         if (discordSdk) externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_shared" } }
     }
+    // The key is the one in ~/.android; release.yml puts the real one there
+    buildTypes { release { signingConfig = signingConfigs.getByName("debug") } }
     buildFeatures { compose = true; prefab = discordSdk }
     if (discordSdk) externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }
     compileOptions {

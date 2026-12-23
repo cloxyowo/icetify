@@ -1,0 +1,145 @@
+// Behaviour checks: plays scripts in hidden windows and looks at what the app did. Needs Node and the internet.
+//   cargo build --release --features driver; node tests/check.js [group...]
+// Every group is its own process with its own data folder.
+const { spawn } = require('child_process'), fs = require('fs'), path = require('path'), http = require('http'), os = require('os')
+const EXE = process.env.EXE || path.join(__dirname, '../target/release/icetify.exe')
+const SEC = 200, RATE = 8000, wav = Buffer.alloc(44 + SEC * RATE, 128)
+wav.write('RIFF', 0); wav.writeUInt32LE(36 + SEC * RATE, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22)
+wav.writeUInt32LE(RATE, 24); wav.writeUInt32LE(RATE, 28); wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34); wav.write('data', 36); wav.writeUInt32LE(SEC * RATE, 40)
+let asked = {}
+const server = http.createServer((q, r) => {
+  asked[q.url] = (asked[q.url] || 0) + 1
+  if (q.url === '/broken') { r.writeHead(403); return r.end() }
+  const m = /bytes=(\d+)-(\d*)/.exec(q.headers.range || ''), a = m ? +m[1] : 0, b = m && m[2] ? Math.min(+m[2], wav.length - 1) : wav.length - 1
+  r.writeHead(m ? 206 : 200, { 'Content-Type': 'audio/wav', 'Accept-Ranges': 'bytes', 'Content-Length': b - a + 1, ...(m && { 'Content-Range': `bytes ${a}-${b}/${wav.length}` }) })
+  r.end(wav.subarray(a, b + 1))
+})
+const song = (i, n = 'Song') => ({ id: `${n}${String(i).padStart(11 - n.length, '0')}`, title: `${n} ${i}`, artist: i % 3 ? 'Someone' : 'Somebody & Friends', art: '', explicit: i % 4 === 0 })
+const list = (n, name) => Array.from({ length: n }, (_, i) => song(i, name))
+const lib = (extra = {}) => ({ favorites: list(20), recent: [], playlists: [{ name: 'Mix', art: '', tracks: list(6, 'Mix') }], queue: [], index: 0, shuffle: false, repeat: 0, volume: 1, style: 'Glow', offsets: {}, festive: false, at: 0, ...extra })
+let bad = 0, good = 0
+const ok = (name, pass, extra = '') => { pass ? good++ : bad++; console.log(pass ? 'ok  ' : 'BAD ', name, pass ? '' : JSON.stringify(extra)) }
+function run(name, steps, { data = lib(), tone = '/a.wav', env = {}, dir } = {}) {
+  dir ||= path.join(os.tmpdir(), `icetify-${name}-${process.pid}`); fs.mkdirSync(dir, { recursive: true })
+  if (data) fs.writeFileSync(path.join(dir, 'library.json'), typeof data === 'string' ? data : JSON.stringify(data))
+  const file = path.join(dir, 'steps.txt'); fs.writeFileSync(file, steps + '\nquit\n')
+  return new Promise(done => {
+    const p = spawn(EXE, { env: { ...process.env, ICETIFY_HIDDEN: '1', ICETIFY_DATA: dir, ICETIFY_DRIVE: file, ICETIFY_TONE: `http://127.0.0.1:${server.address().port}${tone}`, ...env } })
+    let out = '', err = ''; p.stdout.on('data', d => out += d); p.stderr.on('data', d => err += d)
+    const stop = setTimeout(() => { console.log('TIMEOUT', name); p.kill() }, 50000)
+    p.on('exit', code => {
+      clearTimeout(stop)
+      const s = {}; for (const l of out.split('\n')) { const m = /^(\w+) (\{.*\})/.exec(l.trim()); if (m) s[m[1]] = JSON.parse(m[2]); else if (l.trim()) console.log(`  [${name}]`, l.trim()) }
+      if (code !== 0 || err) ok(`${name} ends well`, false, [code, err.slice(0, 400)])
+      let saved = null; try { saved = JSON.parse(fs.readFileSync(path.join(dir, 'library.json'))) } catch { }
+      done({ s, saved, dir, out })
+    })
+  })
+}
+const play = 'tap Go(Favorites)\nwait 700\ntap Row(2)\nuntil playing true\nuntil loading false\nwait 100\n'
+const groups = {
+  async basics() {
+    const { s } = await run('basics', `wait 300\nstate idle\n${play}state row\ntap Toggle\nstate paused\ntap Toggle\nwait 200\nstate again\ntap Next song\nuntil index 3\nuntil loading false\nstate next
+tap Previous song\nuntil index 2\nuntil loading false\ntap Repeat\nstate r1\ntap Repeat\nstate r2\ntap Repeat\nstate r3\ntap Shuffle Shuffle\nstate sh\ntap Next song\nwait 100\nstate rnd`)
+    ok('starts idle', !s.idle.playing && !s.idle.queue.length)
+    ok('click plays row 3', s.row.index === 2 && s.row.playing && !s.row.loading && s.row.queue.length === 20 && s.row.loaded === song(2).id, s.row)
+    ok('pause and play buttons', !s.paused.playing && s.again.playing && s.again.at >= s.paused.at, [s.paused.at, s.again.at])
+    ok('next', s.next.index === 3 && s.next.recent[0] === 'Song 3')
+    ok('repeat goes through off, all, one', s.r1.repeat === 1 && s.r2.repeat === 2 && s.r3.repeat === 0)
+    ok('shuffle never stays on the same song', s.sh.shuffle && s.rnd.index !== 2, s.rnd.index)
+  },
+  async queue() {
+    const { s } = await run('queue', `${play}tap Go(Favorites)\nwait 300\ntap Menu(Track { id: "Song0000002"\nwait 400\ntap AddToQueue\nwait 400\nstate dup\nmove 1100 580\nwheel 99999\nwait 700\ntap Dequeue(20)\nwait 400\nstate undup
+wheel -99999\nwait 700\ntap Dequeue(0)\nwait 400\nstate early\ntap Dequeue(1)\nuntil loading false\nstate self\ntap Menu(Track { id: "Song0000003"\nwait 400\ntap PlayNext\nwait 300\nstate then
+tap Menu(Track { id: "Song0000003"\nwait 400\nclick 300 700\nwait 400\nstate outside`)
+    ok('the same song twice in the queue', s.dup.queue.length === 21 && s.dup.index === 2)
+    ok('removing the copy keeps playing', s.undup.queue.length === 20 && s.undup.playing && s.undup.index === 2 && s.undup.loaded === song(2).id)
+    ok('removing an earlier song shifts the index', s.early.index === 1 && s.early.playing && s.early.queue[1] === 'Song 2')
+    ok('removing the playing song plays the next', s.self.index === 1 && s.self.loaded === song(3).id && s.self.playing, s.self)
+    ok('play next', s.then.queue[2] === 'Song 3' && !s.then.dialog && s.then.queue.length === 19)
+    ok('click outside closes the menu', !s.outside.dialog && s.outside.playing)
+  },
+  async player() {
+    const { s } = await run('player', `${play}tap OpenFull\nwait 900\nstate open\nmove 264 300\ndown\nmove 230 300\nwait 30\nmove 180 300\nwait 30\nmove 90 300\nwait 30\nup\nuntil index 3\nuntil loading false\nwait 700\nstate swiped
+move 264 300\ndown\nmove 250 300\nwait 20\nup\nwait 500\nstate small\nclick 264 605\nwait 400\nstate seek\ntap Shift(0.5)\ntap Shift(0.5)\nstate shift\nwait 100\ntap Shift(0.0)\nwait 100\nstate reset\nkey Escape\nwait 60\nstate closing\ntap OpenFull\nwait 600\nstate reopened
+tap Close player\nwait 500\nstate closed\nmove 600 400\nwheel 300\nwait 500\nstate below`)
+    ok('cover opens the player', s.open.full)
+    ok('swipe skips', s.swiped.index === 3 && s.swiped.full, s.swiped.index)
+    ok('a small swipe does not', s.small.index === 3)
+    ok('seek', Math.abs(s.seek.at - 100) < 3, s.seek.at)
+    ok('lyrics offset', s.shift.offset === 1 && s.reset.offset === 0, [s.shift.offset, s.reset.offset, s.reset.down])
+    ok('closes and reopens halfway', !s.closing.full && s.reopened.full && !s.closed.full)
+    ok('list scrolls again afterwards', s.below.scroll > 200, s.below.scroll)
+  },
+  async lists() {
+    const { s, saved } = await run('lists', `tap Go(Favorites)\ntap Go(Recent)\ntap Go(Browse)\ntap Go(Favorites)\ntap OpenList("Mix")\nwait 800\nstate fast\ntap Unlist("Mix00000000")\nwait 300\nstate less\ntap Heart(Track { id: "Mix00000001"\nwait 700\nstate liked
+tap Menu(Track { id: "Mix00000002"\nwait 400\ntap Type\ntype New one\nkey Enter\nwait 400\nstate added\ntap OpenList("New one")\nwait 400\ntap Unlist(\nwait 400\nstate empty\ntap DeleteDialog\nwait 400\nstate ask\ntap DeleteList\nwait 600\nstate deleted
+tap OpenList("Mix")\nwait 500\ntap ShuffleAll\nuntil loading false\nstate mixed\nwait 500`)
+    ok('fast switching ends in the right place', s.fast.open === 'Mix' && s.fast.rows.length === 6)
+    ok('remove from playlist', s.less.rows.length === 5 && s.less.rows[0] === 'Mix 1')
+    ok('heart puts it first in favorites', s.liked.favorites[0] === 'Mix 1' && s.liked.favorites.length === 21)
+    ok('new playlist from the menu', JSON.stringify(s.added.playlists) === '[["Mix",5],["New one",1]]' && s.added.toast === 'Added to New one' && !s.added.dialog, s.added.playlists)
+    ok('empty playlist', s.empty.rows.length === 0 && s.ask.dialog)
+    ok('delete playlist goes to Browse', s.deleted.playlists.length === 1 && s.deleted.tab === 'Browse' && !s.deleted.dialog)
+    ok('shuffle button', s.mixed.shuffle && s.mixed.queue.length === 5 && s.mixed.playing)
+    ok('all of it is saved', saved.playlists.length === 1 && saved.favorites.length === 21 && saved.queue.length === 5 && saved.shuffle, saved)
+  },
+  async keyboard() {
+    const { s } = await run('keyboard', `${play}key Space\nstate off\nkey Space\nwait 100\nstate on\nkey Ctrl+Right\nuntil index 3\nuntil loading false\nkey Ctrl+Left\nuntil index 2\nuntil loading false\nstate back
+click 500 66\ntype hello world\nkey Space\nstate typed\nkey Ctrl+Backspace\nstate word\nkey Ctrl+a\nkey Backspace\nstate none\ntype abc\nkey Home\nkey Shift+Right\nkey Delete\nstate cut\ntap Clear\nstate clear\nkey Escape
+click 600 20\nkey Tab\nkey Tab\nstate ring\nkey Enter\nwait 100\nstate entered\nkey Tab\nkey Tab\nkey Tab\nkey Tab\nkey Tab\nkey Tab\nstate far\ntap ImportDialog\nwait 300\nkey Tab\nkey Tab\nkey Enter\nwait 500\nstate dialog\nwait 100`)
+    ok('space pauses and plays', !s.off.playing && s.on.playing)
+    ok('ctrl and arrows skip', s.back.index === 2)
+    ok('space types into the search field', s.typed.playing && s.typed.search.startsWith('hello world'), s.typed.search)
+    ok('text editing', s.word.search.trim() === 'hello' && s.none.search === '' && s.cut.search === 'bc' && s.clear.search === '', [s.word.search, s.none.search, s.cut.search])
+    ok('tab moves a ring and enter presses', s.ring.ring && s.ring.focus !== 0 && s.far.focus !== s.ring.focus)
+    ok('tab stays inside a dialog', !s.dialog.dialog, s.dialog)
+  },
+  async endings() {
+    const seek = 'click 934 782\nwait 100\n'
+    const a = run('endings', `${play}tap Repeat\ntap Repeat\n${seek}wait 1500\nuntil loading false\nstate one\ntap Repeat\n${seek}until index 3\nuntil loading false\nstate next\nwait 200`)
+    const b = run('last', `tap OpenList("Mix")\nwait 700\ntap Row(5)\nuntil playing true\nuntil loading false\n${seek}until playing false\nstate stopped\ntap Repeat\ntap Toggle\nuntil playing true\n${seek}until index 0\nuntil loading false\nstate around`)
+    const { s } = await a, t = (await b).s
+    ok('repeat one plays it again', s.one.index === 2 && s.one.playing && s.one.at < 3, [s.one.index, s.one.at])
+    ok('the end plays the next song', s.next.index === 3 && s.next.playing)
+    ok('stops after the last song', t.stopped.index === 5 && !t.stopped.playing, t.stopped)
+    ok('repeat all starts over', t.around.index === 0 && t.around.playing, t.around)
+  },
+  async broken() {
+    const { s } = await run('broken', `tap Go(Favorites)\nwait 700\ntap Row(2)\nuntil loading true\nuntil index 3\nuntil index 4\nuntil loading false\nwait 300\nstate given`, { tone: '/broken' })
+    ok('broken songs are retried, skipped, then it gives up', s.given.index === 4 && !s.given.playing && !s.given.loading && s.given.toast === "Couldn't play this song" , s.given)
+  },
+  async saving() {
+    const first = await run('saving', `${play}click 751 782\nwait 300\nclick 1180 758\nwait 100\nstate vol\ntap Sleep\nstate sleep\ntap Sleep\ntap Sleep\ntap Sleep\ntap Sleep\nstate nosleep\nwait 900`)
+    ok('volume', first.s.vol.volume > .3 && first.s.vol.volume < .55 && first.saved.volume === first.s.vol.volume, first.s.vol.volume)
+    ok('sleep timer goes round', first.s.sleep.sleep && !first.s.nosleep.sleep)
+    const at = +fs.readFileSync(path.join(first.dir, 'position'), 'utf8')
+    ok('position is saved', at > 98 && at < 106, at)
+    const { s } = await run('saving', `wait 300\nstate start\nkey Space\nuntil playing true\nuntil loading false\nwait 200\nstate resumed`, { data: null, dir: first.dir })
+    ok('resumes where it was', s.start.queue.length === 20 && !s.start.playing && s.resumed.at >= at - .5 && s.resumed.at < at + 4 && s.resumed.index === 2, [at, s.start.at, s.resumed.at])
+    const hurt = await run('damaged', 'wait 100\nstate a', { data: '{"favorites": [{"id"' })
+    ok('a damaged library is kept aside', fs.existsSync(path.join(hurt.dir, 'library.json.damaged')) && hurt.s.a.favorites.length === 0)
+  },
+  async import() {
+    const { s } = await run('import', `tap ImportDialog\nwait 300\ntype https://example.com/x\ntap Import\nwait 300\nstate wrong\nkey Ctrl+a\ntype https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=x\nkey Enter\nuntil dialog false\nwait 600\nstate got`)
+    ok('a wrong link is refused', s.wrong.dialog && s.wrong.playlists.length === 1)
+    ok('a Spotify playlist arrives', s.got.playlists.length === 2 && s.got.playlists[1][1] > 20 && s.got.open === s.got.playlists[1][0] && s.got.rows.length > 20, s.got.playlists)
+  },
+  async calm() {
+    const { s } = await run('calm', `${play}tap OpenFull\nwait 300\nstate full\nkey Escape\nwait 400\nstate shut\ntap Logo\ntap Logo\ntap Logo\nwait 200\nstate xmas`, { env: { ICETIFY_CALM: '1' } })
+    ok('works without animations', s.full.full && !s.shut.full && s.xmas.festive && s.xmas.toast.startsWith('Merry'))
+  },
+  async long() {
+    const { s } = await run('long', `tap Go(Favorites)\nwait 900\nframes 100\nmove 600 400\nwheel 20000\nwait 100\nframes 30\nwait 900\nstate down\nwheel 99999\nwait 900\ntap Row(499)\nuntil loading false\nwait 600\nstate last\nframes 60\ntap Heart(Track { id: "Song0000499"\nwait 500\nstate minus`, { data: lib({ favorites: list(500) }) })
+    ok('500 songs scroll', Math.abs(s.down.scroll - 20000) < 2 && s.down.hits < 80, [s.down.scroll, s.down.hits])
+    ok('the last of 500 plays', s.last.index === 499 && s.last.playing)
+    ok('and leaves the favorites', s.minus.favorites.length === 499 && s.minus.rows.length === 499)
+  }
+}
+server.listen(0, '127.0.0.1', async () => {
+  const names = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(groups)
+  await Promise.all(names.map(async (n, i) => { await new Promise(r => setTimeout(r, i * 250)); try { await groups[n]() } catch (e) { ok(n + ' ran', false, String(e.stack).slice(0, 300)) } }))
+  console.log(`${good} passed, ${bad} failed`)
+  for (const d of fs.readdirSync(os.tmpdir())) if (d.startsWith('icetify-') && d.endsWith(`-${process.pid}`)) fs.rmSync(path.join(os.tmpdir(), d), { recursive: true, force: true })
+  process.exit(bad ? 1 : 0)
+})

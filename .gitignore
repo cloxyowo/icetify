@@ -1,0 +1,25 @@
+# Signing keys never belong in the repo
+*.keystore
+*.jks
+local.properties
+
+# Build output
+.gradle/
+build/
+!windows-electron/build/
+node_modules/
+dist/
+bin/
+target/
+ship/
+data-*/
+
+# Discord's SDK may not be redistributed
+android/app/libs/*.aar
+
+# Editors and systems
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db

@@ -1,10 +1,11 @@
 ; Inno Setup: iscc /DVersion=0.13.0 installer.iss
-; Has its own folder and name, so it can be installed next to the Electron version
+; The folder differs from the one of the Electron version, so neither overwrites the files of the other
 [Setup]
 AppId={{6D0B6C0A-5B0E-4C53-9C43-0E9B4C1F7A52}
-AppName=Icetify (native)
+AppName=Icetify
 AppVersion={#Version}
 AppPublisher=cloxyowo
+AppPublisherURL=https://github.com/cloxyowo/icetify
 DefaultDirName={localappdata}\Programs\Icetify Native
 DisableDirPage=yes
 DisableProgramGroupPage=yes
@@ -19,13 +20,13 @@ WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
 OutputDir=dist
-OutputBaseFilename=Icetify-Native-Setup-{#Version}
+OutputBaseFilename=Icetify-{#Version}-Setup
 
 [Files]
 Source: "ship\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 
 [Icons]
-Name: "{userprograms}\Icetify (native)"; Filename: "{app}\icetify.exe"
+Name: "{userprograms}\Icetify"; Filename: "{app}\icetify.exe"
 
 [Run]
 Filename: "{app}\icetify.exe"; Description: "Start Icetify"; Flags: nowait postinstall skipifsilent

@@ -1,0 +1,43 @@
+# Pushing a tag like v0.13.0 builds both apps and prepares a draft release; it is public once you press Publish.
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: The tag must match both apps
+        run: |
+          windows=$(sed -n 's/^version = "\(.*\)"/\1/p' windows/Cargo.toml | head -1)
+          android=$(sed -n 's/.*versionName = "\(.*\)"/\1/p' android/app/build.gradle.kts)
+          echo "tag $GITHUB_REF_NAME, Windows $windows, Android $android"
+          [ "$GITHUB_REF_NAME" = "v$windows" ] && [ "$GITHUB_REF_NAME" = "v$android" ]
+  android:
+    needs: version
+    uses: ./.github/workflows/android.yml
+    secrets:
+      SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+  windows:
+    needs: version
+    uses: ./.github/workflows/windows.yml
+  draft:
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: files, merge-multiple: true }
+      - run: |
+          cd files
+          mv Icetify.apk "Icetify-${GITHUB_REF_NAME#v}.apk"
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" * --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "Icetify ${GITHUB_REF_NAME#v}"
+        env:
+          GH_TOKEN: ${{ github.token }}

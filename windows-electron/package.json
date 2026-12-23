@@ -4,6 +4,8 @@
   "version": "0.13.0",
   "description": "Icetify for Windows",
   "author": "cloxyowo",
+  "license": "GPL-3.0-or-later",
+  "private": true,
   "main": "main.js",
   "scripts": { "start": "electron .", "dist": "electron-builder --win --publish never" },
   "devDependencies": { "electron": "^39.0.0", "electron-builder": "^26.0.0" },

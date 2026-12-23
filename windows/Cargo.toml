@@ -3,6 +3,9 @@ name = "icetify"
 version = "0.13.0"
 edition = "2021"
 description = "Icetify for Windows"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/cloxyowo/icetify"
+publish = false
 
 [dependencies]
 skia-safe = { version = "0.159", features = ["d3d", "textlayout"] }
