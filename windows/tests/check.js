@@ -9,6 +9,7 @@ wav.writeUInt32LE(RATE, 24); wav.writeUInt32LE(RATE, 28); wav.writeUInt16LE(1, 3
 let asked = {}
 const server = http.createServer((q, r) => {
   asked[q.url] = (asked[q.url] || 0) + 1
+  if (q.url === '/cover.png') return r.end(fs.readFileSync(path.join(__dirname, '../assets/icon.png')))
   if (q.url === '/broken') { r.writeHead(403); return r.end() }
   const m = /bytes=(\d+)-(\d*)/.exec(q.headers.range || ''), a = m ? +m[1] : 0, b = m && m[2] ? Math.min(+m[2], wav.length - 1) : wav.length - 1
   r.writeHead(m ? 206 : 200, { 'Content-Type': 'audio/wav', 'Accept-Ranges': 'bytes', 'Content-Length': b - a + 1, ...(m && { 'Content-Range': `bytes ${a}-${b}/${wav.length}` }) })
@@ -38,6 +39,11 @@ function run(name, steps, { data = lib(), tone = '/a.wav', env = {}, dir } = {})
 }
 const play = 'tap Go(Favorites)\nwait 700\ntap Row(2)\nuntil playing true\nuntil loading false\nwait 100\n'
 const groups = {
+  async cover() {
+    const art = `http://127.0.0.1:${server.address().port}/cover.png`, tracks = list(3, 'Mix').map(t => ({ ...t, art }))
+    const { s } = await run('cover', 'wait 300\ntap OpenList("Mix")\nwait 900\ntap Row(0)\nuntil loading false\nuntil layers 1\nwait 300\nstate on', { data: lib({ playlists: [{ name: 'Mix', art, tracks }] }) })
+    ok('shared cover is sharp', s.on.cover >= 400, s.on.cover)
+  },
   async basics() {
     const { s } = await run('basics', `wait 300\nstate idle\n${play}state row\ntap Toggle\nstate paused\ntap Toggle\nwait 200\nstate again\ntap Next song\nuntil index 3\nuntil loading false\nstate next
 tap Previous song\nuntil index 2\nuntil loading false\ntap Repeat\nstate r1\ntap Repeat\nstate r2\ntap Repeat\nstate r3\ntap Shuffle Shuffle\nstate sh\ntap Next song\nwait 100\nstate rnd`)

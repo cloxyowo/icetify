@@ -62,8 +62,7 @@ impl App {
         self.beats.clear(); self.moving.clear(); self.lit = None;
         self.bar_top = if self.current().is_some() { h - 110.0 } else { h };
         self.sync();
-        let px = ((0.48 * h).min(400.0) * self.ui.scale).ceil() as i32;
-        self.sync_cover(px.max(300));
+        self.sync_cover(self.cover_px());
         let moving = self.focused && !self.hidden;
         self.aurora.step(&mut self.ui, moving, self.lib.festive);
         self.aurora.draw(c, w, h);
@@ -304,7 +303,7 @@ impl App {
         faded(c, r.with_outset((60.0, 60.0)), t.min(1.0), || {
             glass::shadow(c, r, 28.0, 20.0, 44.0, 0.4);
             let cover = if self.tab == Tab::Playlist { self.open.clone().and_then(|n| self.list(&n).map(|p| p.cover().to_string())).unwrap_or_default() } else { String::new() };
-            self.art_px(c, id("hero", &cover), r, 28.0, &cover, 1.0, (148.0 * self.ui.scale).max(201.0) as i32);
+            self.art_px(c, id("hero", &cover), r, 28.0, &cover, 1.0, self.cover_px());
             if self.tab != Tab::Playlist { self.ui.icon(c, if self.tab == Tab::Favorites { Icon::Heart } else { Icon::Clock }, r.center_x(), r.center_y(), 64.0, WHITE) }
         });
         c.restore_to_count(n);
@@ -465,6 +464,8 @@ impl App {
     }
 
     // ---- Playing song ----
+    /// Large covers all load in the size of the full player, because a song and its playlist often share one.
+    fn cover_px(&self) -> i32 { (400.0 * self.ui.scale).ceil() as i32 }
     pub fn covers(&mut self, c: &Canvas, r: Rect, radius: f32) {
         let now = self.ui.now;
         let t = |since: f64| { let t = ((now - since) as f32 / 0.35).clamp(0.0, 1.0); 1.0 - (1.0 - t).powi(2) };
