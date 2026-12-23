@@ -38,3 +38,46 @@ jobs:
           "$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)/apksigner" verify --verbose out/Icetify.apk
       - uses: actions/upload-artifact@v4
         with: { name: android, path: out/Icetify.apk, if-no-files-found: error }
+  # Opens that APK on a virtual phone and clicks through it: the oldest Android it supports and a recent one
+  phone:
+    needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: { android: [29, 36] }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@v4
+        with: { name: android, path: apk }
+      # Only a release has the real key, so only a release can be installed over the last one
+      - name: Get the last release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern '*.apk' --dir last
+          mv last/*.apk apk/Released.apk
+      - name: Let the emulator use the processor directly
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Click through the app
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          SHOTS: ${{ github.workspace }}/screens
+        with:
+          api-level: ${{ matrix.android }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          disable-animations: true
+          script: node android/tests/check.js apk/Icetify.apk $(ls apk/Released.apk 2>/dev/null)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'screens-android-${{ matrix.android }}', path: screens, overwrite: true, if-no-files-found: ignore }

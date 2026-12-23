@@ -31,8 +31,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      # By name, because the pictures of the phone test are there too
       - uses: actions/download-artifact@v4
-        with: { path: files, merge-multiple: true }
+        with: { name: android, path: files }
+      - uses: actions/download-artifact@v4
+        with: { name: windows, path: files }
       - run: |
           cd files
           mv Icetify.apk "Icetify-${GITHUB_REF_NAME#v}.apk"
