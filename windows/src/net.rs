@@ -2,8 +2,8 @@
 use crate::store::{Playlist, Track, Tracks};
 use regex_lite::Regex;
 use serde_json::{json, Value};
-use std::{collections::HashMap, io::{Read, Write}, net::{TcpListener, TcpStream}, os::windows::process::CommandExt,
-    path::PathBuf, process::Command, sync::{Arc, LazyLock, Mutex}, time::{Duration, Instant}};
+use std::{collections::{HashMap, HashSet}, io::{Read, Write}, net::{TcpListener, TcpStream}, os::windows::process::CommandExt,
+    path::PathBuf, process::Command, sync::{Arc, Condvar, LazyLock, Mutex}, time::{Duration, Instant}};
 
 pub const AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0";
 type Res<T> = Result<T, String>;
@@ -102,21 +102,41 @@ fn run(args: &[&str]) -> Res<Value> {
 struct Link { url: String, agent: String, at: Instant, plan: Option<String> }
 static LINKS: LazyLock<Mutex<HashMap<String, Link>>> = LazyLock::new(Default::default);
 
+/// Songs that are being looked up right now, so one that is wanted while it is prepared is not looked up twice.
+static ASKED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+static ANSWERED: Condvar = Condvar::new();
+struct Turn(String);
+impl Turn {
+    fn wait(id: &str) -> Turn {
+        let mut asked = ANSWERED.wait_while(ASKED.lock().unwrap(), |a| a.as_ref().is_some_and(|a| a.contains(id))).unwrap();
+        asked.get_or_insert_default().insert(id.into());
+        Turn(id.into())
+    }
+}
+impl Drop for Turn {
+    fn drop(&mut self) { if let Some(a) = ASKED.lock().unwrap().as_mut() { a.remove(&self.0); } ANSWERED.notify_all() }
+}
+
 /// Finds the audio of a song and returns the address of the relay that plays it; one that ends in .mpd describes the pieces of the song.
 pub fn stream(track: &Track, fresh: bool) -> Res<String> {
+    let _turn = Turn::wait(&track.id);
+    let known = LINKS.lock().unwrap().get(&track.id).filter(|l| !fresh && l.at.elapsed().as_secs() < 3600).map(|l| l.plan.is_some());
+    if let Some(planned) = known { return Ok(relay(&track.id) + if planned { ".mpd" } else { "" }) }
     #[cfg(feature = "driver")]
     if let Ok(url) = std::env::var("ICETIFY_TONE") {
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(std::env::var("ICETIFY_SLOW").ok().and_then(|t| t.parse().ok()).unwrap_or(500)));
         LINKS.lock().unwrap().insert(track.id.clone(), Link { url, agent: AGENT.into(), at: Instant::now(), plan: None });
         return Ok(relay(&track.id));
     }
-    let known = LINKS.lock().unwrap().get(&track.id).filter(|l| !fresh && l.at.elapsed().as_secs() < 3600).map(|l| l.plan.is_some());
-    if let Some(planned) = known { return Ok(relay(&track.id) + if planned { ".mpd" } else { "" }) }
     // Spotify songs have no video id: find them by name
     let is_video = track.id.len() == 11 && track.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
     let video = if is_video { track.id.clone() }
         else { search(&format!("{} {}", track.title, track.artist))?.first().ok_or("Song not found")?.id.clone() };
-    let info = run(&["-f", "bestaudio[ext=m4a]/bestaudio/best", "--no-playlist", "-J", &format!("https://www.youtube.com/watch?v={video}")])?;
+    let page = format!("https://www.youtube.com/watch?v={video}");
+    let ask = |more: &[&str]| run(&[&["-f", "bestaudio[ext=m4a]/bestaudio/best", "--no-playlist", "-J", &page], more].concat());
+    // The links of YouTube's Vision Pro app need no puzzle and come in half the time. A link that didn't play is looked up the thorough way.
+    let quick = if fresh { None } else { ask(&["--extractor-args", "youtube:player_client=visionos"]).ok().filter(|i| i["ext"] == "m4a" && i["url"].is_string()) };
+    let info = match quick { Some(info) => info, None => ask(&[])? };
     let agent = info["http_headers"]["User-Agent"].as_str().unwrap_or(AGENT).to_string();
     let url = info["url"].as_str().ok_or("No audio")?.to_string();
     let plan = plan(&url, &agent, &info, &relay(&track.id));

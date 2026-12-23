@@ -22,13 +22,13 @@ impl Playlist {
 pub struct Library {
     pub favorites: Tracks, pub recent: Tracks, pub playlists: Vec<Playlist>, pub queue: Tracks, pub index: usize,
     pub shuffle: bool, pub repeat: u8, pub volume: f64, pub style: String, pub offsets: BTreeMap<String, f64>,
-    pub festive: bool, pub at: f64,
+    pub festive: bool, pub at: f64, pub discord: bool,
 }
 
 impl Default for Library {
     fn default() -> Self {
         Library { favorites: vec![], recent: vec![], playlists: vec![], queue: vec![], index: 0, shuffle: false, repeat: 0,
-            volume: 1.0, style: "Glow".into(), offsets: BTreeMap::new(), festive: false, at: 0.0 }
+            volume: 1.0, style: "Glow".into(), offsets: BTreeMap::new(), festive: false, at: 0.0, discord: false }
     }
 }
 
@@ -67,6 +67,7 @@ fn read(v: &Value) -> Library {
         volume: v["volume"].as_f64().unwrap_or(1.0).clamp(0.0, 1.0), style: v["style"].as_str().map_or(old.style, str::to_string),
         offsets: v["offsets"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_f64()?))).collect(),
         festive: v["festive"].as_bool().unwrap_or(false), at: v["at"].as_f64().unwrap_or(0.0),
+        discord: v["discord"].as_bool().unwrap_or(false),
     }
 }
 

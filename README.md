@@ -12,6 +12,7 @@ other things it does:
 
 - playlists, favorites, queue, sleep timer
 - paste a spotify or youtube playlist link and it imports it (has to be public)
+- shows what you're listening to on discord
 - on android: home screen widgets, and casting to your tv or speakers
 
 ## download
@@ -22,6 +23,13 @@ windows will probably complain that it doesn't know the app. that's because it i
 "run anyway".
 
 if you still have the old electron version, uninstall that first. your playlists stay.
+
+## discord
+
+click "Discord status" in the app and turn it on. discord has to be running on the same pc.
+
+on android it also wants an application id, you can make one on
+[discord.com/developers](https://discord.com/developers/applications).
 
 ## building
 
@@ -41,7 +49,7 @@ android is kotlin, in `android/`. open it in android studio, or
 gradle -p android assembleDebug
 ```
 
-(gradle 9.6, java 17). discord status only works if you add their sdk yourself, see
+(gradle 9.6, java 17). on android, discord only works if you add their sdk yourself, see
 [here](android/app/libs/README.txt).
 
 `windows-electron/` is the old windows version, i'm just keeping it around.
@@ -63,7 +71,7 @@ updates won't install anymore.
 ## privacy
 
 no accounts, no tracking, your library stays on your device. it talks to youtube for the music, [lrclib](https://lrclib.net)
-for lyrics, spotify when you import something from there, and github to keep yt-dlp updated on windows.
+for lyrics, spotify when you import something from there, and github to keep yt-dlp updated on windows. discord only if you turn it on.
 
 ## thanks
 

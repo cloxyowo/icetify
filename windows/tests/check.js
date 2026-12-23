@@ -38,7 +38,66 @@ function run(name, steps, { data = lib(), tone = '/a.wav', env = {}, dir } = {})
   })
 }
 const play = 'tap Go(Favorites)\nwait 700\ntap Row(2)\nuntil playing true\nuntil loading false\nwait 100\n'
+// A stand-in for the Discord app. Keeps what it is told; only knows Icetify.
+const APP = '1584943143709839445'
+function discord(name) {
+  const pipe = `\\\\.\\pipe\\icetify-test-${name}-${process.pid}`, got = [], open = new Set(), d = { pipe, got, left: 0 }
+  const send = (s, kind, v) => { const t = Buffer.from(JSON.stringify(v)), h = Buffer.alloc(8); h.writeUInt32LE(kind, 0); h.writeUInt32LE(t.length, 4); s.write(Buffer.concat([h, t])) }
+  const server = require('net').createServer(s => {
+    let all = Buffer.alloc(0); open.add(s); s.on('error', () => { }); s.on('close', () => { open.delete(s); d.left++ })
+    s.on('data', x => { all = Buffer.concat([all, x])
+      while (all.length >= 8 && all.length >= 8 + all.readUInt32LE(4)) {
+        const kind = all.readUInt32LE(0), v = JSON.parse(all.subarray(8, 8 + all.readUInt32LE(4))); all = all.subarray(8 + all.readUInt32LE(4))
+        if (kind === 0) { if (v.client_id === APP && !d.refuse) send(s, 1, { cmd: 'DISPATCH', evt: 'READY' }); else { send(s, 2, { code: 4000, message: 'Invalid Client ID' }); s.end() } }
+        else if (kind === 1) { got.push(v.args); send(s, 3, { hello: 1 }); send(s, 1, { cmd: v.cmd, nonce: v.nonce, evt: null }) }
+        else d.pong = kind === 4 && v.hello === 1
+      } })
+  })
+  d.start = () => new Promise(r => server.listen(pipe, r)); d.stop = () => { for (const s of open) s.destroy(); server.close() }
+  return d
+}
 const groups = {
+  async discord() {
+    const d = discord('a'), on = lib({ discord: true }); await d.start()
+    const { s } = await run('discord', `${play}until discord Showing on Discord\nstate on\ntap Next song\nwait 200\ntap Next song\nwait 200\ntap Next song\nuntil index 5\nuntil loading false\nwait 1500\nclick 850 783\nwait 1500\ntap Toggle\nuntil discord Nothing playing\nstate off\ntap Toggle\nuntil discord Showing on Discord`, { data: on, env: { ICETIFY_DISCORD: d.pipe } })
+    await new Promise(r => setTimeout(r, 200)); d.stop()
+    const a = d.got.map(g => g.activity), at = x => Date.now() - x.timestamps.start
+    ok('discord shows the song', a[0]?.type === 2 && a[0].details === 'Song 2' && a[0].state === 'Someone' && a[0].timestamps.end - a[0].timestamps.start === SEC * 1000 && Number.isInteger(d.got[0].pid), a[0])
+    ok('discord skips songs in passing', !a.some(x => x && ['Song 3', 'Song 4'].includes(x.details)) && a.some(x => x?.details === 'Song 5'), a.map(x => x?.details))
+    const fives = a.filter(x => x?.details === 'Song 5')
+    ok('discord follows seeking', fives.length >= 2 && fives[0].timestamps.start - fives[1].timestamps.start > 60000, fives)
+    ok('discord clears when paused', a.at(-2) === null && a.at(-1)?.details === 'Song 5' && a.length <= 6, a.map(x => x?.details ?? x))
+    ok('discord ping is answered', d.pong === true)
+    ok('discord is left at the end', d.left === 1, d.left)
+  },
+  async discordoff() {
+    const d = discord('b'), late = discord('c'), env = { ICETIFY_DISCORD: d.pipe }; await d.start()
+    const none = await run('discordoff', `${play}wait 1500\nstate a`, { env })
+    ok('discord stays off by itself', d.got.length === 0 && d.left === 0 && none.s.a.discord === 'Off', none.s.a.discord)
+    const no = discord('d'); no.refuse = true; await no.start()
+    const bad = await run('discordbad', `${play}until discord Discord doesn't know Icetify anymore\nstate a`, { data: lib({ discord: true }), env: { ICETIFY_DISCORD: no.pipe } }); no.stop()
+    ok('discord refuses the app', bad.s.a.discord.includes("doesn't know") && bad.s.a.playing && no.got.length === 0, bad.s.a.discord)
+    const { s, saved } = await run('discordset', `${play}tap DiscordDialog\nwait 300\nstate open\ntap DiscordOn\nuntil discord Showing on Discord\nstate on\ntap DiscordOn\nwait 1200\nstate out\ntap DiscordOn\nuntil discord Showing on Discord\nkey Escape\nwait 600`, { env })
+    ok('discord settings', s.open.dialog && s.open.discord === 'Off' && s.on.discord.startsWith('Showing') && s.out.discord === 'Off' && d.got.length === 2 && d.left === 2 && saved.discord === true, [s.on?.discord, s.out?.discord, d.got.length, d.left, saved.discord])
+    d.stop()
+    setTimeout(late.start, 5000)
+    const w = await run('discordlate', `${play}until discord Open Discord on this PC to show your songs\nstate shut\nuntil discord Showing on Discord\nstate shown`, { data: lib({ discord: true }), env: { ICETIFY_DISCORD: late.pipe } })
+    late.stop()
+    ok('discord opened later', w.s.shut.discord.startsWith('Open') && w.s.shown.discord.startsWith('Showing') && late.got.length === 1, [w.s.shut.discord, w.s.shown.discord])
+  },
+  // Finding a song takes 3 seconds here
+  async ahead() {
+    const env = { ICETIFY_SLOW: '3000' }, six = lib({ queue: list(6), shuffle: true })
+    const [a, b, c] = await Promise.all([
+      run('ahead', `${play}until ahead Song0000003\nwait 3500\ntap Next song\nwait 1200\nstate next\ntap Next song\nwait 1200\nstate rushed\nuntil loading false\nstate late`, { env }),
+      run('aheadmix', `wait 6500\ntap Toggle\nwait 1200\nstate first\nwait 5000\nstate plan\ntap Next song\nwait 1200\nstate next`, { data: six, env }),
+      run('aheadwait', `${play}wait 2000\ntap Next song\nwait 200\nstate early\nwait 2500\nstate waited`, { env })])
+    ok('next song is ready', a.s.next.index === 3 && a.s.next.playing && !a.s.next.loading, a.s.next)
+    ok('skipping on still works', a.s.rushed.index === 4 && a.s.rushed.loading && a.s.late.index === 4 && a.s.late.playing, [a.s.rushed.index, a.s.rushed.loading, a.s.late.index])
+    ok('last song of the last time is ready', b.s.first.index === 0 && b.s.first.playing && !b.s.first.loading, [b.s.first.loading, b.s.first.ahead])
+    ok('shuffled song is ready', b.s.next.index !== 0 && b.s.next.loaded === b.s.plan.ahead && !b.s.next.loading, [b.s.plan.ahead, b.s.next.loaded, b.s.next.loading])
+    ok('a song on its way is not asked for twice', a.s.next.playing && c.s.early.loading && c.s.waited.index === 3 && c.s.waited.playing && !c.s.waited.loading, [c.s.early.loading, c.s.waited.loading])
+  },
   async cover() {
     const art = `http://127.0.0.1:${server.address().port}/cover.png`, tracks = list(3, 'Mix').map(t => ({ ...t, art }))
     const { s } = await run('cover', 'wait 300\ntap OpenList("Mix")\nwait 900\ntap Row(0)\nuntil loading false\nuntil layers 1\nwait 300\nstate on', { data: lib({ playlists: [{ name: 'Mix', art, tracks }] }) })

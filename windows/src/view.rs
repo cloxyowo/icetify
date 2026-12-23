@@ -116,7 +116,7 @@ impl App {
         self.ui.glass.pane(c, r, 28.0);
         self.ui.wall(r);
         self.brand(c, r.left + 18.0, 59.5);
-        let area = at(r.left + 14.0, 111.0, r.width() - 28.0, r.bottom - 65.0 - 111.0);
+        let area = at(r.left + 14.0, 111.0, r.width() - 28.0, r.bottom - 110.0 - 111.0);
         let long = 168.0 + self.lists.total();
         let mut places = std::mem::take(&mut self.places);
         self.ui.busy |= places.step(long - area.height(), self.ui.now, self.ui.calm);
@@ -158,7 +158,8 @@ impl App {
         c.restore_to_count(n);
         self.thumb(c, Area::Places, area);
         self.ui.clip = at(0.0, 0.0, 9999.0, 9999.0);
-        self.ui.pill(c, at(area.left, r.bottom - 55.0, area.width(), 37.0), "Import playlist", true, Act::ImportDialog);
+        self.ui.pill(c, at(area.left, r.bottom - 100.0, area.width(), 37.0), "Import playlist", true, Act::ImportDialog);
+        self.ui.pill(c, at(area.left, r.bottom - 55.0, area.width(), 37.0), "Discord status", false, Act::DiscordDialog);
     }
     fn tab_button(&mut self, c: &Canvas, r: Rect, on: bool, act: Act, draw: impl FnOnce(&mut App, Color4f)) {
         let i = id("tab", format!("{act:?}"));

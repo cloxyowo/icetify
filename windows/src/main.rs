@@ -1,6 +1,6 @@
 #![cfg_attr(not(feature = "driver"), windows_subsystem = "windows")]
 //! The window: brings pictures from Skia to the screen and mouse and keys to the app.
-mod anim; mod app; mod full; mod glass; mod images; mod net; mod player; mod screen; mod store; mod ui; mod view;
+mod anim; mod app; mod discord; mod full; mod glass; mod images; mod net; mod player; mod screen; mod store; mod ui; mod view;
 #[cfg(feature = "driver")] mod driver;
 
 use app::{Act, App, Key, Msg};

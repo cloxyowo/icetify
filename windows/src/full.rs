@@ -406,6 +406,15 @@ impl App {
                 }
                 y += 47.0;
             }
+            Dialog::Discord => {
+                title(self, "Discord status", &mut y);
+                let on = self.lib.discord;
+                if let Some(c) = c { self.ui.pill(c, at(x, y, w, 37.0), "Show what I'm listening to", on, Act::DiscordOn) }
+                y += 47.0;
+                let t = self.ui.lines(self.discord_note(), font(13.0, 400), w, 2, 18.2);
+                if let Some(c) = c { t.draw(c, x, y, DIM) }
+                y += t.h + 10.0;
+            }
         }
         if let Some(c) = c { self.ui.pill(c, at(x, y, w, 37.0), "Close", false, Act::CloseDialog) }
         self.dialog = Some(dialog);

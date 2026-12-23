@@ -1,11 +1,11 @@
 //! What the app knows and what every click, key and answer from the internet does to it.
-use crate::{anim::*, glass::Aurora, images::{Images, Shared}, net::{self, Line}, player::{Event, Player}, store::{self, Library, Playlist, Track, Tracks}, ui::*};
+use crate::{anim::*, discord::{self, Song, Want}, glass::Aurora, images::{Images, Shared}, net::{self, Line}, player::{Event, Player}, store::{self, Library, Playlist, Track, Tracks}, ui::*};
 use skia_safe::{Contains, Image, Point, Rect};
 use windows::Media::Core::MediaSource;
-use std::{collections::HashMap, hash::{BuildHasher, Hasher}, sync::Arc};
+use std::{collections::HashMap, hash::{BuildHasher, Hasher}, sync::{mpsc::Sender, Arc}, time::{SystemTime, UNIX_EPOCH}};
 
 pub type Res<T> = Result<T, String>;
-pub enum Msg { Found(u64, Res<Tracks>), Stream(u64, Res<MediaSource>), Lyrics(String, Res<Vec<Line>>), Imported(Res<Playlist>), Image(String, bool, Option<Shared>), Player(Event) }
+pub enum Msg { Found(u64, Res<Tracks>), Stream(u64, Res<MediaSource>), Lyrics(String, Res<Vec<Line>>), Imported(Res<Playlist>), Image(String, bool, Option<Shared>), Player(Event), Discord(&'static str) }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tab { Browse, Favorites, Recent, Playlist }
@@ -16,7 +16,7 @@ pub enum Status { Ready, Loading, Offline }
 pub enum Area { View, Places, Queue, Lines, Dialog }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum WordsAre { Loading, Failed, Missing, Ready }
-pub enum Dialog { Menu(Arc<Track>), Delete, Import { busy: bool, note: &'static str } }
+pub enum Dialog { Menu(Arc<Track>), Delete, Import { busy: bool, note: &'static str }, Discord }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Drag { None, Seek(f32, f32), Volume(f32, f32), Swipe(f32), Thumb(Area, f32, f32, f32), Select(f32) }
 
@@ -25,7 +25,7 @@ pub enum Act {
     None, Logo, Go(Tab), OpenList(Arc<str>), ImportDialog, Genre(usize), Clear, Search, Row(usize), Heart(Arc<Track>), Menu(Arc<Track>), Unlist(String),
     PlayAll, ShuffleAll, DeleteDialog, Retry, OpenFull, CloseFull, Sleep, QueueRow(usize), Dequeue(usize), Shuffle, Previous, Toggle, Next, Repeat,
     Seek(f32, f32), Volume(f32, f32), Style(&'static str), Shift(f64), Line(f64), RetryLyrics, Swipe, Thumb(Area, f32, f32), CloseDialog, PlayNext, AddToQueue,
-    MoreFrom, AddTo(String), Type, Create, DeleteList, Import, Minimize, Maximize, Quit,
+    MoreFrom, AddTo(String), Type, Create, DeleteList, Import, DiscordDialog, DiscordOn, Minimize, Maximize, Quit,
 }
 
 pub const GENRES: [&str; 5] = ["Trending", "Electronic", "Hip-Hop/Rap", "Pop", "Lo-Fi"];
@@ -53,6 +53,9 @@ pub struct App {
     pub dialog: Option<Dialog>, pub dialog_open: bool, pub typed: Field, pub toast: (String, f64), pub drag: Drag,
     save_at: Option<f64>, position_at: f64, taps: (u32, f64), pub flakes: Vec<Flake>, pub snow: (f32, f64), pub focused: bool, pub hidden: bool, pub maximized: bool,
     pub window: Vec<Act>, pub cover: Cover, pub cover_box: Rect, pub logo: Option<(u32, Image)>, pub titles: HashMap<u64, (String, f64, Option<f64>)>, pub boot: f64, pub beat: (String, f64), pub dropped: (f32, bool), pub art_width: f32, pub browsed: bool, pub beats: Vec<crate::view::Beat>, pub moving: Vec<crate::view::Title>, pub lit: Option<crate::full::Lit>, pub bar_top: f32,
+    discord: Option<Sender<Option<Want>>>, told: Option<Want>, says: &'static str,
+    /// What shuffle plays after a song, and the song whose link is fetched early, when, and whether that was done.
+    pick: (String, String), pub ahead: (String, f64, bool),
 }
 
 pub fn random(n: usize) -> usize { std::collections::hash_map::RandomState::new().build_hasher().finish() as usize % n.max(1) }
@@ -70,7 +73,7 @@ impl App {
             lists: Rows::new(52.0), scene: String::new(), head_at: 0.0, dirty: true, view: Scroll::default(), places: Scroll::default(), lined: Scroll::default(),
             queued: Scroll::default(), sheet: Scroll::default(), dialog: None, dialog_open: false, typed: Field::default(), toast: (String::new(), 0.0),
             drag: Drag::None, save_at: None, position_at: 0.0, taps: (0, 0.0), flakes: vec![], snow: (0.0, 0.0), focused: true, hidden: false, maximized: false, window: vec![],
-            cover: Cover::default(), cover_box: Rect::default(), logo: None, titles: HashMap::new(), boot: now, beat: (String::new(), -9.0), dropped: (0.0, false), art_width: 400.0, browsed: false, beats: vec![], moving: vec![], lit: None, bar_top: 0.0, lib };
+            cover: Cover::default(), cover_box: Rect::default(), logo: None, titles: HashMap::new(), boot: now, beat: (String::new(), -9.0), dropped: (0.0, false), art_width: 400.0, browsed: false, beats: vec![], moving: vec![], lit: None, bar_top: 0.0, discord: None, told: None, says: "", pick: Default::default(), ahead: Default::default(), lib };
         app.ui.now = now;
         app.snowfall();
         app.find();
@@ -213,12 +216,33 @@ impl App {
         let n = self.lib.queue.len();
         if n == 0 { return }
         if asked || self.lib.repeat != 2 {
-            if self.lib.shuffle && n > 1 { self.lib.index = (self.lib.index + 1 + random(n - 1)) % n }
-            else if self.lib.index + 1 < n { self.lib.index += 1 }
-            else if self.lib.repeat == 1 || asked { self.lib.index = 0 }
+            let last = !(self.lib.shuffle && n > 1) && self.lib.index + 1 >= n;
+            if !last || self.lib.repeat == 1 || asked { self.lib.index = self.following() }
             else { let at = self.duration; self.playing = false; self.clock = (at, self.now()); if let Some(p) = &self.player { p.pause() } return }
         }
         self.start(0.0, false)
+    }
+    /// Where "next" leads. Shuffle decides ahead of time, so the song can be prepared.
+    fn following(&mut self) -> usize {
+        let (i, n) = (self.lib.index, self.lib.queue.len());
+        if !self.lib.shuffle || n < 2 { return if i + 1 < n { i + 1 } else { 0 } }
+        let queue = &self.lib.queue;
+        if self.pick.0 == queue[i].id { if let Some(j) = (0..n).find(|j| *j != i && queue[*j].id == self.pick.1) { return j } }
+        let j = (i + 1 + random(n - 1)) % n;
+        self.pick = (queue[i].id.clone(), queue[j].id.clone());
+        j
+    }
+    /// Finding a song's link takes seconds, so the one that is needed next is looked up while there is time.
+    fn look_ahead(&mut self) -> Option<f64> {
+        if self.loading || self.lib.queue.is_empty() || self.loaded.is_some() && !self.playing { return None }
+        let i = if self.loaded.is_some() { self.following() } else { self.lib.index };
+        let (t, now) = (self.lib.queue.get(i)?.clone(), self.now());
+        if self.ahead.0 != t.id { self.ahead = (t.id.clone(), now + 1.0, false) }
+        if self.ahead.2 { return None }
+        if now < self.ahead.1 { return Some(self.ahead.1) }
+        self.ahead.2 = true;
+        if self.loaded.as_ref() != Some(&t.id) { std::thread::spawn(move || net::stream(&t, false)); }
+        None
     }
     fn previous(&mut self) {
         if self.position() > 3.0 || self.lib.index == 0 { self.seek(0.0) } else { self.lib.index -= 1; self.start(0.0, false) }
@@ -282,6 +306,7 @@ impl App {
             }
             Msg::Image(url, big, image) => self.images.arrived(url, big, image),
             Msg::Player(e) => self.heard(e),
+            Msg::Discord(s) => self.says = s,
             _ => {}
         }
     }
@@ -315,8 +340,34 @@ impl App {
                 self.work(move || { let found = net::lyrics(&t, long); Msg::Lyrics(t.id.clone(), found) });
             }
         }
-        [self.typing, self.save_at, self.playing.then_some(self.position_at), self.sleep_at, self.ask_words].into_iter().flatten().fold(f64::MAX, f64::min)
+        self.tell_discord();
+        [self.look_ahead(), self.typing, self.save_at, self.playing.then_some(self.position_at), self.sleep_at, self.ask_words].into_iter().flatten().fold(f64::MAX, f64::min)
     }
+
+    // ---- Discord ----
+    /// Lets Discord know when the song, its place in time or the settings changed.
+    fn tell_discord(&mut self) {
+        let mut want = None;
+        if self.lib.discord {
+            // Until the next song has loaded the last one stays
+            if self.loading { return }
+            let song = self.current().filter(|_| self.playing).map(|track| {
+                let at = (self.position() * 1000.0) as i64;
+                let start = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis() as i64) - at;
+                Song { track, start, end: (self.duration > 0.0).then(|| start + (self.duration * 1000.0) as i64) }
+            });
+            // The clocks of the player and the PC never agree to the millisecond
+            if let (Some(new), Some(Want { song: Some(old) })) = (&song, &self.told) {
+                if old.track.id == new.track.id && old.end.is_some() == new.end.is_some() && (old.start - new.start).abs() < 1500 { return }
+            }
+            want = Some(Want { song });
+        }
+        if want == self.told { return }
+        let send = self.send.clone();
+        let _ = self.discord.get_or_insert_with(|| discord::start(move |s| send(Msg::Discord(s)))).send(want.clone());
+        self.told = want;
+    }
+    pub fn discord_note(&self) -> &'static str { if self.lib.discord { self.says } else { "Off" } }
 
     // ---- Dialogs ----
     fn show(&mut self, d: Dialog) {
@@ -385,6 +436,8 @@ impl App {
             Act::RetryLyrics => self.load_words(),
             Act::ImportDialog => self.show(Dialog::Import { busy: false, note: PUBLIC }),
             Act::DeleteDialog => self.show(Dialog::Delete),
+            Act::DiscordDialog => self.show(Dialog::Discord),
+            Act::DiscordOn => { self.lib.discord = !self.lib.discord; self.says = "Connecting…"; self.persist() }
             Act::Menu(t) => self.show(Dialog::Menu(t)),
             Act::CloseDialog => self.close_dialog(),
             Act::DeleteList => { let open = self.open.clone(); self.lib.playlists.retain(|p| Some(p.name.as_str()) != open.as_deref()); self.persist(); self.close_dialog(); self.go(Tab::Browse, None) }
