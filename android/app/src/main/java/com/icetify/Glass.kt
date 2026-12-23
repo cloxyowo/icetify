@@ -77,7 +77,8 @@ half4 main(float2 p) {
 fun Modifier.glass(b: Backdrop, corner: Dp = 28.dp): Modifier = composed {
     val layer = rememberGraphicsLayer()
     var at by remember { mutableStateOf(Offset.Zero) }
-    val lens = remember { if (Build.VERSION.SDK_INT >= 33) RuntimeShader(LENS) else null }
+    // Any, because Android 12 and older don't have RuntimeShader and crash on the mere type
+    val lens = remember<Any?> { if (Build.VERSION.SDK_INT >= 33) RuntimeShader(LENS) else null }
     val shape = RoundedCornerShape(corner)
     onGloballyPositioned { me ->
         b.coords?.takeIf { it.isAttached }?.let { at = it.localPositionOf(me, Offset.Zero) }
@@ -85,7 +86,7 @@ fun Modifier.glass(b: Backdrop, corner: Dp = 28.dp): Modifier = composed {
         if (Build.VERSION.SDK_INT >= 31) {
             val px = 14.dp.toPx()
             var fx = AndroidEffect.createBlurEffect(px, px, Shader.TileMode.CLAMP)
-            if (Build.VERSION.SDK_INT >= 33 && lens != null) {
+            if (Build.VERSION.SDK_INT >= 33 && lens is RuntimeShader) {
                 lens.setFloatUniform("size", size.width, size.height)
                 lens.setFloatUniform("radius", corner.toPx())
                 lens.setFloatUniform("edge", 22.dp.toPx())
