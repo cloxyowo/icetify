@@ -4,23 +4,9 @@ body { background: var(--ink); color: #fff; font: 14px "Segoe UI Variable Text",
 [hidden] { display: none !important; }
 #drag { position: fixed; inset: 0 140px auto 0; height: 36px; -webkit-app-region: drag; z-index: 20; }
 
-/* Background: three drifting orbs and the blurred cover */
-#aurora, #wash { position: fixed; inset: 0; overflow: hidden; }
-#aurora i { position: absolute; width: 90vw; height: 90vw; border-radius: 50%; animation: drift 14s ease-in-out infinite alternate; }
-#aurora i::before, #aurora i::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: radial-gradient(closest-side, var(--orb), transparent); transition: opacity 1.2s; }
-#aurora i::after { background: radial-gradient(closest-side, var(--xmas), transparent); opacity: 0; }
-.festive #aurora i::before { opacity: 0; }
-.festive #aurora i::after { opacity: 1; }
-#aurora i:nth-child(1) { left: -35vw; top: -45vw; --orb: rgba(107,76,230,.55); --xmas: rgba(209,31,58,.6); --to: 34vw, 0; }
-#aurora i:nth-child(2) { right: -35vw; top: -5vw; --orb: rgba(31,162,201,.47); --xmas: rgba(18,138,74,.55); --to: -26vw, 6vh; }
-#aurora i:nth-child(3) { left: -25vw; bottom: -60vw; --orb: rgba(208,69,122,.35); --xmas: rgba(224,160,48,.4); --to: 42vw, 0; }
-@keyframes drift { to { transform: translate(var(--to)); } }
-#wash { animation: breathe 14s ease-in-out infinite alternate; }
-#wash canvas { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity .8s; }
-#wash canvas.in { opacity: .55; }
-@keyframes breathe { from { transform: scale(1.05); } to { transform: scale(1.2); } }
+#aurora { position: fixed; inset: 0; width: 100%; height: 100%; }
 
-.glass { position: relative; background: linear-gradient(rgba(255,255,255,.18), rgba(255,255,255,.03)), rgba(16,24,40,.2); backdrop-filter: blur(14px) saturate(1.4); border-radius: 28px; box-shadow: 0 18px 50px rgba(0,0,0,.25); }
+.glass { position: relative; background: linear-gradient(rgba(255,255,255,.18), rgba(255,255,255,.03)), rgba(16,24,40,.2); border-radius: 28px; box-shadow: 0 18px 50px rgba(0,0,0,.25); }
 .glass::before { content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none;
   background: linear-gradient(135deg, rgba(255,255,255,.55), rgba(255,255,255,.06) 45%, rgba(255,255,255,.25));
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); mask-composite: exclude; }
@@ -104,8 +90,7 @@ button:focus-visible, input:focus-visible, .track:focus-visible { outline: 2px s
 .hero .row { display: flex; }
 .hero p { color: var(--dim); margin: 4px 0 14px; }
 
-.track { position: relative; display: flex; align-items: center; gap: 12px; padding: 8px; border-radius: 22px; cursor: pointer; transition: background-color .25s, scale var(--press); }
-#tracks .track, #queue .track { content-visibility: auto; contain-intrinsic-size: auto 54px; } /* long playlists stay smooth */
+.track { position: relative; min-height: 70px; display: flex; align-items: center; gap: 12px; padding: 8px; border-radius: 22px; cursor: pointer; transition: background-color .25s, scale var(--press); }
 .track:hover { background-color: rgba(255,255,255,.08); }
 .track:active:not(:has(button:active)) { scale: .985; }
 .track.on { background-color: rgba(255,255,255,.14); }
@@ -121,10 +106,7 @@ button:focus-visible, input:focus-visible, .track:focus-visible { outline: 2px s
 .bars { position: absolute; inset: 0; display: flex; align-items: flex-end; justify-content: center; gap: 4px; padding-bottom: 15px; background: rgba(0,0,0,.5); opacity: 0; transition: opacity .3s; }
 .on > .art .bars { opacity: 1; }
 .bars i { width: 4px; height: 24px; border-radius: 2px; background: var(--ice); transform: scaleY(.25); transform-origin: bottom; }
-.playing .on > .art .bars i { animation: bounce 420ms var(--smooth) infinite alternate; }
-.playing .on > .art .bars i:nth-child(2) { animation-duration: 300ms; }
-.playing .on > .art .bars i:nth-child(3) { animation-duration: 520ms; }
-@keyframes bounce { to { transform: scaleY(1); } }
+body:not(.playing) .bars i { transform: scaleY(.25) !important; transition: transform .25s; }
 
 .art.big { width: 100%; height: auto; aspect-ratio: 1; max-height: 38vh; max-width: 38vh; align-self: center; border-radius: 30px; box-shadow: 0 24px 50px rgba(0,0,0,.45); scale: .88; transition: scale var(--art); }
 #cover ~ * { position: relative; } /* above the cover's shadow */
@@ -138,8 +120,10 @@ button:focus-visible, input:focus-visible, .track:focus-visible { outline: 2px s
 .e { display: inline-block; background: #B3B8C4; color: var(--ink); font-size: 10px; line-height: 15px; font-weight: 800; border-radius: 3px; padding: 0 4px; margin-right: 6px; vertical-align: 1px; }
 .marquee { text-overflow: clip !important; }
 .marquee span { display: inline-block; }
-.marquee .travel { animation: travel 8s ease-in-out 1.5s infinite alternate; }
+.marquee .travel { animation: travel 8s ease-in-out 1.5s 2 alternate; }
+.marquee:hover .travel { animation-name: travel-again; animation-delay: .2s; animation-iteration-count: infinite; }
 @keyframes travel { 0%, 12% { transform: none; } 88%, 100% { transform: translateX(var(--hidden)); } }
+@keyframes travel-again { 0%, 12% { transform: none; } 88%, 100% { transform: translateX(var(--hidden)); } }
 
 .icon { position: relative; width: 38px; height: 38px; flex: none; border-radius: 50%; display: grid; place-items: center; }
 .icon:hover { background-color: rgba(255,255,255,.12); }
@@ -224,7 +208,7 @@ input[type=range]::-webkit-slider-thumb { appearance: none; width: 14px; height:
 @keyframes dot { from { scale: .8; } to { scale: 1.2; } }
 
 /* Song menu and dialogs spring up like the Android sheet */
-#modal { position: fixed; margin: auto; width: 400px; max-width: 90vw; color: #fff; border: 0; padding: 20px; background: linear-gradient(rgba(255,255,255,.08), rgba(255,255,255,0)), rgba(20,26,44,.86); opacity: 0; transform: translateY(70px) scale(.94);
+#modal { position: fixed; backdrop-filter: blur(14px) saturate(1.4); margin: auto; width: 400px; max-width: 90vw; color: #fff; border: 0; padding: 20px; background: linear-gradient(rgba(255,255,255,.08), rgba(255,255,255,0)), rgba(20,26,44,.86); opacity: 0; transform: translateY(70px) scale(.94);
   transition: opacity .2s, transform var(--slide), display .25s allow-discrete, overlay .25s allow-discrete; }
 #modal[open] { opacity: 1; transform: none; }
 dialog::backdrop { background: rgba(0,0,0,.45); opacity: 0; transition: opacity .25s, display .25s allow-discrete, overlay .25s allow-discrete; }
@@ -233,7 +217,7 @@ dialog[open]::backdrop { opacity: 1; }
 .note { color: var(--dim); font-size: 13px; line-height: 1.4; }
 dialog form { display: flex; flex-direction: column; gap: 10px; max-height: 70vh; overflow: hidden auto; outline: 0; }
 dialog h2 { margin: 0 0 4px; }
-dialog .track { padding: 0 0 8px; cursor: default; background: none !important; scale: 1 !important; }
+dialog .track { min-height: 0; padding: 0 0 8px; cursor: default; background: none !important; scale: 1 !important; }
 .action { text-align: left; padding: 11px 14px; border-radius: 14px; font-weight: 600; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .action:hover { background-color: rgba(255,255,255,.1); }
 .action:active { scale: .97; }
@@ -244,6 +228,7 @@ aside .scroll { mask: linear-gradient(transparent, #000 10px calc(100% - 18px), 
 dialog input { padding: 12px 16px; border-radius: 14px; background: rgba(255,255,255,.1); user-select: text; }
 #toast { position: fixed; bottom: 128px; left: 50%; translate: -50% 30px; scale: .9; z-index: 30; background: #fff; color: var(--ink); padding: 11px 20px; border-radius: 99px; font-weight: 600; opacity: 0; pointer-events: none; transition: opacity .25s, translate var(--pop), scale var(--pop); }
 #toast.show { opacity: 1; translate: -50% 0; scale: 1; }
+.away .flake { animation-play-state: paused !important; }
 .flake { position: fixed; top: -10px; border-radius: 50%; background: #fff; pointer-events: none; z-index: 15; animation: fall linear infinite; }
 @keyframes fall { 25% { transform: translate(14px, 26vh); } 50% { transform: translate(0, 52vh); } 75% { transform: translate(-14px, 78vh); } to { transform: translate(0, 105vh); } }
 

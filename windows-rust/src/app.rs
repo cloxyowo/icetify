@@ -1,0 +1,564 @@
+//! What the app knows and what every click, key and answer from the internet does to it.
+use crate::{anim::*, glass::Aurora, images::{Images, Shared}, net::{self, Line}, player::{Event, Player}, store::{self, Library, Playlist, Track, Tracks}, ui::*};
+use skia_safe::{Contains, Image, Point, Rect};
+use windows::Media::Core::MediaSource;
+use std::{collections::HashMap, hash::{BuildHasher, Hasher}, sync::Arc};
+
+pub type Res<T> = Result<T, String>;
+pub enum Msg { Found(u64, Res<Tracks>), Stream(u64, Res<MediaSource>), Lyrics(String, Res<Vec<Line>>), Imported(Res<Playlist>), Image(String, bool, Option<Shared>), Player(Event) }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Tab { Browse, Favorites, Recent, Playlist }
+impl Tab { pub fn name(self) -> &'static str { ["Browse", "Favorites", "Recent", "Playlist"][self as usize] } }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Status { Ready, Loading, Offline }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Area { View, Places, Queue, Lines, Dialog }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum WordsAre { Loading, Failed, Missing, Ready }
+pub enum Dialog { Menu(Arc<Track>), Delete, Import { busy: bool, note: &'static str } }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Drag { None, Seek(f32, f32), Volume(f32, f32), Swipe(f32), Thumb(Area, f32, f32, f32), Select(f32) }
+
+#[derive(Clone, Debug)]
+pub enum Act {
+    None, Logo, Go(Tab), OpenList(Arc<str>), ImportDialog, Genre(usize), Clear, Search, Row(usize), Heart(Arc<Track>), Menu(Arc<Track>), Unlist(String),
+    PlayAll, ShuffleAll, DeleteDialog, Retry, OpenFull, CloseFull, Sleep, QueueRow(usize), Dequeue(usize), Shuffle, Previous, Toggle, Next, Repeat,
+    Seek(f32, f32), Volume(f32, f32), Style(&'static str), Shift(f64), Line(f64), RetryLyrics, Swipe, Thumb(Area, f32, f32), CloseDialog, PlayNext, AddToQueue,
+    MoreFrom, AddTo(String), Type, Create, DeleteList, Import, Minimize, Maximize, Quit,
+}
+
+pub const GENRES: [&str; 5] = ["Trending", "Electronic", "Hip-Hop/Rap", "Pop", "Lo-Fi"];
+pub const STYLES: [&str; 5] = ["Glow", "Bounce", "Wave", "Rise", "Typewriter"];
+pub const PUBLIC: &str = "The playlist must be public or unlisted. Spotify gives about the first 100 songs.";
+pub const SEARCH: u64 = 1;
+pub const TYPED: u64 = 2;
+
+/// The cover of the playing song; a new one fades in over the old one.
+#[derive(Default)]
+pub struct Cover { pub url: Option<String>, pub layers: Vec<(Image, f64, Option<f64>)>, waiting: bool }
+pub struct Flake { pub x: f32, pub size: f32, pub alpha: f32, pub long: f32, pub start: f32 }
+pub struct LineBox { pub y: f32, pub h: f32, pub words: Vec<(String, f32, f32, f32)> }
+
+pub struct App {
+    pub ui: Ui, pub lib: Library, pub images: Images, pub aurora: Aurora, player: Option<Player>, send: Arc<dyn Fn(Msg) + Send + Sync>,
+    pub tab: Tab, pub genre: usize, pub open: Option<Arc<str>>, online: Tracks, pub status: Status, search_run: u64, pub search: Field, typing: Option<f64>,
+    pub loaded: Option<String>, load_run: u64, resume_at: f64, failures: u32, retried: bool, pub sleep_at: Option<f64>, pub loading: bool, pub playing: bool,
+    pub duration: f64, clock: (f64, f64), pub queue_run: u64, pub follow: (u64, usize),
+    pub full: bool, pub full_at: f64, pub closing: Option<f64>, pub swiped: (f32, f64),
+    pub words: Vec<Line>, words_for: Option<String>, pub words_are: WordsAre, ask_words: Option<f64>, pub active: isize, pub browse_until: f64, pub words_at: f64,
+    pub boxes: (u64, Vec<LineBox>, f32), pub prints: HashMap<(usize, u8), (Image, f64)>,
+    pub tracks: Rows<Arc<Track>>, pub queue: Rows<Arc<Track>>, pub lists: Rows<Arc<str>>, pub scene: String, pub head_at: f64, dirty: bool,
+    pub view: Scroll, pub places: Scroll, pub lined: Scroll, pub queued: Scroll, pub sheet: Scroll,
+    pub dialog: Option<Dialog>, pub dialog_open: bool, pub typed: Field, pub toast: (String, f64), pub drag: Drag,
+    save_at: Option<f64>, position_at: f64, taps: (u32, f64), pub flakes: Vec<Flake>, pub snow: (f32, f64), pub focused: bool, pub hidden: bool, pub maximized: bool,
+    pub window: Vec<Act>, pub cover: Cover, pub cover_box: Rect, pub logo: Option<(u32, Image)>, pub titles: HashMap<u64, (String, f64, Option<f64>)>, pub boot: f64, pub beat: (String, f64), pub dropped: (f32, bool), pub art_width: f32, pub browsed: bool, pub beats: Vec<crate::view::Beat>, pub moving: Vec<crate::view::Title>, pub lit: Option<crate::full::Lit>, pub bar_top: f32,
+}
+
+pub fn random(n: usize) -> usize { std::collections::hash_map::RandomState::new().build_hasher().finish() as usize % n.max(1) }
+fn is(t: &Arc<Track>, id: &str) -> bool { t.id == id }
+
+impl App {
+    pub fn new(send: Arc<dyn Fn(Msg) + Send + Sync>, now: f64) -> App {
+        let lib = store::load();
+        let (tell, resume_at) = (send.clone(), lib.at);
+        let mut app = App { ui: Ui::new(), images: Images::new(move |m| tell(m)), aurora: Aurora::default(), player: None, send, tab: Tab::Browse, genre: 0,
+            open: None, online: vec![], status: Status::Loading, search_run: 0, search: Field::default(), typing: None, loaded: None, load_run: 0, resume_at,
+            failures: 0, retried: false, sleep_at: None, loading: false, playing: false, duration: 0.0, clock: (0.0, 0.0), queue_run: 0, follow: (9, 0), full: false,
+            full_at: 0.0, closing: None, swiped: (0.0, -9.0), words: vec![], words_for: None, words_are: WordsAre::Loading, ask_words: None, active: -2,
+            browse_until: 0.0, words_at: 0.0, boxes: (0, vec![], 0.0), prints: HashMap::new(), tracks: Rows::new(70.0), queue: Rows::new(70.0),
+            lists: Rows::new(52.0), scene: String::new(), head_at: 0.0, dirty: true, view: Scroll::default(), places: Scroll::default(), lined: Scroll::default(),
+            queued: Scroll::default(), sheet: Scroll::default(), dialog: None, dialog_open: false, typed: Field::default(), toast: (String::new(), 0.0),
+            drag: Drag::None, save_at: None, position_at: 0.0, taps: (0, 0.0), flakes: vec![], snow: (0.0, 0.0), focused: true, hidden: false, maximized: false, window: vec![],
+            cover: Cover::default(), cover_box: Rect::default(), logo: None, titles: HashMap::new(), boot: now, beat: (String::new(), -9.0), dropped: (0.0, false), art_width: 400.0, browsed: false, beats: vec![], moving: vec![], lit: None, bar_top: 0.0, lib };
+        app.ui.now = now;
+        app.snowfall();
+        app.find();
+        app
+    }
+    fn now(&self) -> f64 { self.ui.now }
+    fn work(&self, job: impl FnOnce() -> Msg + Send + 'static) {
+        let send = self.send.clone();
+        std::thread::spawn(move || send(job()));
+    }
+    pub fn touch(&mut self) { self.dirty = true }
+    /// Many changes in a row are written to disk once.
+    fn persist(&mut self) { self.save_at = Some(self.now() + 0.4); self.dirty = true }
+    pub fn save(&mut self) { self.save_at = None; self.lib.at = self.position(); store::save(&self.lib) }
+    pub fn quit(&mut self) { if self.save_at.is_some() { self.save() } else { let at = self.position(); store::save_position(at) } }
+    pub fn say(&mut self, text: impl Into<String>) { self.toast = (text.into(), self.now() + 3.0) }
+
+    pub fn current(&self) -> Option<Arc<Track>> { self.lib.queue.get(self.lib.index).cloned() }
+    pub fn liked(&self, id: &str) -> bool { self.lib.favorites.iter().any(|t| is(t, id)) }
+    pub fn list(&self, name: &str) -> Option<&Playlist> { self.lib.playlists.iter().find(|p| p.name == name) }
+    pub fn searching(&self) -> bool { !self.search.text.trim().is_empty() }
+    pub fn browsing(&self) -> bool { self.searching() || self.tab == Tab::Browse }
+    pub fn offset(&self) -> f64 { self.current().and_then(|t| self.lib.offsets.get(&t.id).copied()).unwrap_or(0.0) }
+    fn shown(&self) -> Tracks {
+        if self.browsing() { return self.online.clone() }
+        match self.tab {
+            Tab::Favorites => self.lib.favorites.clone(),
+            Tab::Recent => self.lib.recent.clone(),
+            _ => self.open.as_deref().and_then(|n| self.list(n)).map(|p| p.tracks.clone()).unwrap_or_default(),
+        }
+    }
+    /// Seconds into the song. Windows is asked twice a second; in between the clock runs on its own.
+    pub fn position(&mut self) -> f64 {
+        if self.loaded.is_none() { return self.resume_at }
+        let now = self.now();
+        let guess = self.clock.0 + if self.playing && !self.loading { now - self.clock.1 } else { 0.0 };
+        if now - self.clock.1 > 0.5 || !self.playing && now - self.clock.1 > 0.1 {
+            if let Some(p) = &self.player {
+                let real = p.position();
+                self.clock = (if (real - guess).abs() > 0.06 { real } else { guess }, now);
+                let long = p.duration();
+                if long > 0.0 { self.duration = long }
+                return self.clock.0
+            }
+        }
+        if self.duration > 0.0 { guess.min(self.duration) } else { guess }
+    }
+
+    /// Brings the lists on screen in step with the library.
+    pub fn sync(&mut self) {
+        if !std::mem::take(&mut self.dirty) { return }
+        let (now, query) = (self.now(), self.search.text.trim().to_string());
+        let scene = if !query.is_empty() { format!("search {query}") } else if self.tab == Tab::Browse { format!("Browse {}", GENRES[self.genre]) }
+            else { format!("{} {}", self.tab.name(), self.open.as_deref().unwrap_or("")) };
+        if self.scene != scene { self.scene = scene.clone(); self.view.jump(0.0); self.head_at = now }
+        let list = if self.browsing() && self.status != Status::Ready { vec![] } else { self.shown() };
+        let by_id = |t: Arc<Track>| (Arc::from(t.id.as_str()), t);
+        self.tracks.sync(list.into_iter().map(by_id), &scene, now);
+        self.queue.sync(self.lib.queue.iter().cloned().map(by_id), &self.queue_run.to_string(), now);
+        self.lists.sync(self.lib.playlists.iter().map(|p| { let n: Arc<str> = p.name.as_str().into(); (n.clone(), n) }), "lists", now);
+    }
+    /// Loads the cover of the playing song and hands its colours to the background.
+    pub fn sync_cover(&mut self, px: i32) {
+        let url = self.current().map(|t| t.art.clone()).unwrap_or_default();
+        if self.cover.url.as_deref() != Some(url.as_str()) { self.cover.url = Some(url.clone()); self.cover.waiting = true }
+        let (over, image, wash) = self.images.large(&url, px);
+        if !self.cover.waiting || !over { return }
+        self.cover.waiting = false;
+        let now = self.now();
+        for l in &mut self.cover.layers { l.2.get_or_insert(now); }
+        if let Some(i) = image { self.cover.layers.push((i, now, None)) }
+        self.aurora.cover(&url, wash);
+    }
+
+    // ---- Browsing ----
+    fn go(&mut self, tab: Tab, list: Option<Arc<str>>) {
+        self.tab = tab; self.open = list; self.search.set(""); self.status = Status::Ready; self.typing = None; self.search_run += 1;
+        if tab == Tab::Browse { self.find() } else { self.touch() }
+    }
+    fn find(&mut self) {
+        self.search_run += 1;
+        let (run, query) = (self.search_run, self.search.text.trim().to_string());
+        let query = if !query.is_empty() { query } else if self.genre == 0 { "top hits".into() } else { format!("{} hits", GENRES[self.genre]) };
+        self.online.clear(); self.status = Status::Loading; self.images.retry(); self.touch();
+        self.work(move || Msg::Found(run, net::search(&query)));
+    }
+    fn typed_search(&mut self) { self.search_run += 1; self.typing = Some(self.now() + 0.4) }
+
+    // ---- Playing ----
+    fn play(&mut self, list: Tracks, i: usize, shuffle: Option<bool>) {
+        if list.is_empty() { return }
+        if let Some(s) = shuffle { self.lib.shuffle = s }
+        self.lib.queue = list; self.lib.index = i; self.queue_run += 1; self.failures = 0;
+        self.start(0.0, false);
+    }
+    fn silence(&mut self) {
+        self.load_run += 1;
+        if let Some(p) = &self.player { p.stop() }
+        self.playing = false; self.loaded = None; self.duration = 0.0;
+    }
+    fn start(&mut self, at: f64, fresh: bool) {
+        let Some(t) = self.current() else { return };
+        self.silence();
+        self.resume_at = at; self.loading = true;
+        if !fresh { self.retried = false }
+        self.lib.recent.retain(|x| x.id != t.id);
+        self.lib.recent.insert(0, t.clone());
+        self.lib.recent.truncate(30);
+        self.persist(); self.load_words();
+        let run = self.load_run;
+        self.work(move || Msg::Stream(run, net::stream(&t, fresh).and_then(|url| crate::player::source(&url).map_err(|e| e.to_string()))));
+    }
+    fn opened(&mut self, link: Res<MediaSource>) {
+        let Some(t) = self.current() else { return };
+        if self.player.is_none() { let send = self.send.clone(); self.player = Player::new(move |e| send(Msg::Player(e))).ok() }
+        let (Ok(source), Some(p)) = (link, &self.player) else { return self.failed() };
+        p.volume(self.lib.volume);
+        if p.open(&source, self.resume_at).is_err() { return self.failed() }
+        let _ = p.describe(&t);
+        self.loaded = Some(t.id.clone()); self.clock = (self.resume_at, self.now()); self.playing = true;
+    }
+    /// Stream links can expire: fetch a fresh one once, then move on.
+    fn failed(&mut self) {
+        if !self.retried { self.retried = true; let at = self.position(); return self.start(at, true) }
+        self.say("Couldn't play this song");
+        self.failures += 1;
+        if self.failures < 3 && self.lib.index + 1 < self.lib.queue.len() { self.lib.index += 1; self.start(0.0, false) }
+        else { self.silence(); self.resume_at = 0.0; self.loading = false }
+    }
+    fn toggle(&mut self) {
+        let Some(t) = self.current() else { let list = self.shown(); return self.play(list, 0, None) };
+        if self.loaded.as_ref() != Some(&t.id) { let at = self.resume_at; return self.start(at, false) }
+        let (at, now) = (self.position(), self.now());
+        self.clock = (at, now);
+        self.playing = !self.playing;
+        if let Some(p) = &self.player { if self.playing { p.play() } else { p.pause() } }
+        if !self.playing { self.loading = false }
+    }
+    fn next(&mut self, asked: bool) {
+        let n = self.lib.queue.len();
+        if n == 0 { return }
+        if asked || self.lib.repeat != 2 {
+            if self.lib.shuffle && n > 1 { self.lib.index = (self.lib.index + 1 + random(n - 1)) % n }
+            else if self.lib.index + 1 < n { self.lib.index += 1 }
+            else if self.lib.repeat == 1 || asked { self.lib.index = 0 }
+            else { let at = self.duration; self.playing = false; self.clock = (at, self.now()); if let Some(p) = &self.player { p.pause() } return }
+        }
+        self.start(0.0, false)
+    }
+    fn previous(&mut self) {
+        if self.position() > 3.0 || self.lib.index == 0 { self.seek(0.0) } else { self.lib.index -= 1; self.start(0.0, false) }
+    }
+    fn seek(&mut self, to: f64) {
+        self.active = -2;
+        if self.loaded.is_none() { self.resume_at = to; return }
+        if let Some(p) = &self.player { p.seek(to) }
+        self.clock = (to, self.now());
+    }
+    fn dequeue(&mut self, i: usize) {
+        if i >= self.lib.queue.len() { return }
+        let was = i == self.lib.index;
+        self.lib.queue.remove(i);
+        if i < self.lib.index || self.lib.index >= self.lib.queue.len() { self.lib.index = self.lib.index.saturating_sub(1) }
+        if was { self.silence(); self.loading = false; self.resume_at = 0.0; self.start(0.0, false) }
+        self.persist();
+    }
+
+    // ---- Lyrics ----
+    pub fn load_words(&mut self) {
+        let Some(t) = self.current() else { return };
+        if !self.full || self.words_for.as_ref() == Some(&t.id) { return }
+        self.words_for = Some(t.id.clone()); self.words.clear(); self.active = -2; self.words_are = WordsAre::Loading; self.words_at = self.now();
+        // The length is only known once the stream has loaded
+        self.ask_words = Some(self.now() + 5.0);
+    }
+    pub fn new_words(&mut self) { self.active = -2; self.prints.clear(); self.boxes.0 = 0; self.words_at = self.now(); self.lined.jump(0.0) }
+
+    // ---- Answers from other threads ----
+    pub fn answer(&mut self, m: Msg) {
+        match m {
+            Msg::Found(run, found) if run == self.search_run => {
+                match found { Ok(list) => { self.online = list; self.status = Status::Ready } Err(_) => self.status = Status::Offline }
+                self.touch();
+            }
+            Msg::Stream(run, link) if run == self.load_run => self.opened(link),
+            Msg::Lyrics(id, found) if self.words_for.as_ref() == Some(&id) => {
+                match found {
+                    Ok(w) => { self.words_are = if w.is_empty() { WordsAre::Missing } else { WordsAre::Ready }; self.words = w }
+                    Err(_) => { self.words_for = None; self.words_are = WordsAre::Failed }
+                }
+                self.new_words();
+            }
+            Msg::Imported(found) => {
+                let Some(Dialog::Import { busy, note }) = &mut self.dialog else { return };
+                *busy = false;
+                match found {
+                    Ok(mut p) => {
+                        let (base, mut n) = (p.name.clone(), 2);
+                        while self.lib.playlists.iter().any(|x| x.name == p.name) { p.name = format!("{base} ({n})"); n += 1 }
+                        let name: Arc<str> = p.name.as_str().into();
+                        self.lib.playlists.push(p);
+                        self.persist(); self.close_dialog(); self.go(Tab::Playlist, Some(name));
+                    }
+                    Err(e) => {
+                        *note = if e.starts_with("Paste a") { "Paste a Spotify or YouTube playlist link" } else { "Couldn't import that playlist" };
+                        self.ui.focus = TYPED; self.typed.anchor = 0; self.typed.caret = self.typed.text.len(); // ready to paste another one
+                    }
+                }
+            }
+            Msg::Image(url, big, image) => self.images.arrived(url, big, image),
+            Msg::Player(e) => self.heard(e),
+            _ => {}
+        }
+    }
+    fn heard(&mut self, e: Event) {
+        match e {
+            Event::PlayKey if !self.playing => self.toggle(),
+            Event::PauseKey if self.playing => self.toggle(),
+            Event::NextKey => self.next(true),
+            Event::PreviousKey => self.previous(),
+            _ if self.loaded.is_none() => {}
+            Event::Playing => { self.failures = 0; self.loading = false; self.clock.1 = self.now() - 1.0 }
+            Event::Waiting if self.playing => { let at = self.position(); self.clock = (at, self.now()); self.loading = true }
+            Event::Seeked => self.active = -2,
+            Event::Ended => self.next(false),
+            Event::Failed => self.failed(),
+            _ => {}
+        }
+    }
+    /// Everything that waits for a moment in time. Returns when it wants to be asked again.
+    pub fn tick(&mut self, now: f64) -> f64 {
+        self.ui.now = now;
+        if self.typing.is_some_and(|t| now >= t) { self.typing = None; if self.browsing() { self.find() } else { self.touch() } }
+        if self.save_at.is_some_and(|t| now >= t) { self.save() }
+        if self.playing && now >= self.position_at { self.position_at = now + 5.0; let at = self.position(); store::save_position(at) }
+        if self.sleep_at.is_some_and(|t| now >= t) { self.sleep_at = None; if self.playing { self.toggle() } }
+        if self.ask_words.is_some_and(|t| !self.loading || now >= t) {
+            self.ask_words = None;
+            if let Some(t) = self.current().filter(|t| self.words_for.as_ref() == Some(&t.id)) {
+                self.position();
+                let long = if self.loaded.is_some() { self.duration } else { 0.0 };
+                self.work(move || { let found = net::lyrics(&t, long); Msg::Lyrics(t.id.clone(), found) });
+            }
+        }
+        [self.typing, self.save_at, self.playing.then_some(self.position_at), self.sleep_at, self.ask_words].into_iter().flatten().fold(f64::MAX, f64::min)
+    }
+
+    // ---- Dialogs ----
+    fn show(&mut self, d: Dialog) {
+        self.ui.focus = if matches!(d, Dialog::Import { .. }) { TYPED } else { 0 };
+        self.ui.ring = false; self.typed.set(""); self.typed.blink = self.now(); self.sheet.jump(0.0);
+        self.dialog = Some(d); self.dialog_open = true;
+    }
+    pub fn close_dialog(&mut self) { self.dialog_open = false; self.ui.focus = 0 }
+    fn add_to(&mut self, name: &str, t: Arc<Track>) {
+        if self.list(name).is_none() { self.lib.playlists.push(Playlist { name: name.into(), ..Default::default() }) }
+        if let Some(p) = self.lib.playlists.iter_mut().find(|p| p.name == name) { if !p.tracks.iter().any(|x| x.id == t.id) { p.tracks.push(t) } }
+        self.persist(); self.close_dialog(); self.say(format!("Added to {name}"));
+    }
+    fn snowfall(&mut self) {
+        self.flakes.clear();
+        let r = || random(10_000) as f32 / 10_000.0;
+        if self.lib.festive { for _ in 0..70 {
+            self.flakes.push(Flake { x: r(), size: 3.0 + r() * 5.0, alpha: 0.35 + r() * 0.5, long: 8.0 + r() * 14.0, start: r() * 20.0 })
+        } }
+    }
+
+    pub fn act(&mut self, act: Act) {
+        match act {
+            Act::None | Act::Seek(..) | Act::Volume(..) | Act::Swipe | Act::Thumb(..) | Act::Search | Act::Type => {}
+            Act::Minimize | Act::Maximize | Act::Quit => self.window.push(act),
+            Act::Logo => {
+                self.taps = if self.now() - self.taps.1 < 0.5 { (self.taps.0 + 1, self.now()) } else { (1, self.now()) };
+                if self.taps.0 == 3 {
+                    self.taps.0 = 0; self.lib.festive = !self.lib.festive;
+                    self.persist(); self.snowfall(); self.say(if self.lib.festive { "Merry Christmas! 🎄" } else { "Christmas mode off" })
+                }
+            }
+            Act::Go(tab) => self.go(tab, None),
+            Act::OpenList(name) => self.go(Tab::Playlist, Some(name)),
+            Act::Genre(i) => { self.genre = i; self.find() }
+            Act::Clear => { self.search.set(""); self.search_run += 1; self.typing = None; self.ui.focus = SEARCH; self.status = Status::Ready; if self.tab == Tab::Browse { self.find() } else { self.touch() } }
+            Act::Retry => self.find(),
+            Act::Row(i) => { let list = self.shown(); if i < list.len() { self.play(list, i, None) } }
+            Act::PlayAll => { let list = self.shown(); self.play(list, 0, Some(false)) }
+            Act::ShuffleAll => { let list = self.shown(); let i = random(list.len()); self.play(list, i, Some(true)) }
+            Act::Heart(t) => {
+                if self.liked(&t.id) { self.lib.favorites.retain(|x| x.id != t.id) } else { self.beat = (t.id.clone(), self.now()); self.lib.favorites.insert(0, t) }
+                self.persist()
+            }
+            Act::Unlist(id) => {
+                let open = self.open.clone();
+                if let Some(p) = self.lib.playlists.iter_mut().find(|p| Some(p.name.as_str()) == open.as_deref()) { p.tracks.retain(|t| t.id != id) }
+                self.persist()
+            }
+            Act::QueueRow(i) => { self.lib.index = i; self.start(0.0, false) }
+            Act::Dequeue(i) => self.dequeue(i),
+            Act::Shuffle => { self.lib.shuffle = !self.lib.shuffle; self.persist() }
+            Act::Repeat => { self.lib.repeat = (self.lib.repeat + 1) % 3; self.persist() }
+            Act::Toggle => self.toggle(), Act::Next => self.next(true), Act::Previous => self.previous(),
+            Act::OpenFull => if !self.full && self.current().is_some() {
+                self.full = true; self.full_at = self.now(); self.closing = None; self.new_words(); self.load_words(); self.ui.focus = 0;
+            },
+            Act::CloseFull => if self.full { self.full = false; self.closing = Some(self.now()) },
+            Act::Sleep => {
+                let left = self.sleep_at.map_or(0.0, |t| ((t - self.now()) / 60.0).ceil());
+                self.sleep_at = [15.0, 30.0, 45.0, 60.0].into_iter().find(|m| *m > left).map(|m| self.now() + m * 60.0);
+            }
+            Act::Style(s) => { self.lib.style = s.into(); self.persist(); let at = self.lined.pos; self.new_words(); self.lined.jump(at) }
+            Act::Shift(by) => if let Some(t) = self.current() { let o = if by == 0.0 { 0.0 } else { self.offset() + by }; self.lib.offsets.insert(t.id.clone(), o); self.persist() },
+            Act::Line(at) => if self.loaded.is_some() { let to = (at - self.offset()).max(0.0); self.browse_until = 0.0; self.seek(to) },
+            Act::RetryLyrics => self.load_words(),
+            Act::ImportDialog => self.show(Dialog::Import { busy: false, note: PUBLIC }),
+            Act::DeleteDialog => self.show(Dialog::Delete),
+            Act::Menu(t) => self.show(Dialog::Menu(t)),
+            Act::CloseDialog => self.close_dialog(),
+            Act::DeleteList => { let open = self.open.clone(); self.lib.playlists.retain(|p| Some(p.name.as_str()) != open.as_deref()); self.persist(); self.close_dialog(); self.go(Tab::Browse, None) }
+            Act::Import => if let Some(Dialog::Import { busy, .. }) = &mut self.dialog {
+                let link = self.typed.text.trim().to_string();
+                if !*busy && !link.is_empty() { *busy = true; self.work(move || Msg::Imported(net::import(&link))) }
+            },
+            Act::PlayNext | Act::AddToQueue | Act::MoreFrom | Act::AddTo(_) | Act::Create => {
+                let Some(Dialog::Menu(t)) = &self.dialog else { return };
+                let t = t.clone();
+                match act {
+                    Act::PlayNext => { let i = if self.lib.queue.is_empty() { 0 } else { self.lib.index + 1 }; self.lib.queue.insert(i, t) }
+                    Act::AddToQueue => self.lib.queue.push(t),
+                    Act::MoreFrom => { self.search.set(&t.artist); self.find() }
+                    Act::AddTo(name) => return self.add_to(&name, t),
+                    _ => { let name = self.typed.text.trim().to_string(); return if !name.is_empty() { self.add_to(&name, t) } }
+                }
+                self.close_dialog(); self.persist();
+            }
+        }
+    }
+
+    // ---- Mouse ----
+    fn top(&self) -> Option<(u64, Act)> { self.ui.hits.iter().rev().find(|h| h.rect.contains(self.ui.mouse)).filter(|h| !h.wall).map(|h| (h.id, h.act.clone())) }
+    /// Returns false when nothing lies there, so the window may be dragged.
+    pub fn press(&mut self, clicks: u32) -> bool {
+        self.ui.find_hot(); self.ui.ring = false; self.ui.tip_since = f64::MAX;
+        let Some((id, act)) = self.top() else { self.ui.focus = 0; return false };
+        self.ui.down = id;
+        let x = self.ui.mouse.x;
+        self.ui.focus = match act { Act::Search => SEARCH, Act::Type => TYPED, Act::Clear => SEARCH, _ => 0 };
+        match act {
+            Act::Seek(from, w) => { self.drag = Drag::Seek(from, w) }
+            Act::Volume(from, w) => { self.drag = Drag::Volume(from, w); self.drags() }
+            Act::Swipe => self.drag = Drag::Swipe(x),
+            Act::Thumb(a, long, room) => { let at = self.scroll(a).pos; self.drag = Drag::Thumb(a, self.ui.mouse.y, at, room / long) }
+            Act::Search | Act::Type => {
+                let from = self.ui.hits.iter().rev().find(|h| h.id == id).map_or(0.0, |h| h.rect.left) + if id == SEARCH { 22.0 } else { 16.0 };
+                self.drag = Drag::Select(from); self.point(false);
+                let Some(f) = self.typing_in() else { return true };
+                f.ime.clear();
+                if clicks == 2 { let (a, b) = (f.stop(false, true), f.stop(true, true)); f.anchor = a; f.caret = a + f.text[a..b].trim_end().len() }
+                if clicks > 2 { f.anchor = 0; f.caret = f.text.len() }
+            }
+            _ => {}
+        }
+        true
+    }
+    fn point(&mut self, select: bool) {
+        let Drag::Select(from) = self.drag else { return };
+        let size = font(if self.ui.focus == SEARCH { 16.0 } else { 14.0 }, 400);
+        let (x, now) = (self.ui.mouse.x, self.now());
+        let Some((text, shift)) = self.typing_in().map(|f| (f.text.clone(), f.shift)) else { return };
+        let to = self.ui.letter(&text, size, x - from + shift);
+        if let Some(f) = self.typing_in() { f.go(to, select); f.blink = now }
+    }
+    pub fn seek_to(&self) -> Option<f32> { if let Drag::Seek(x, w) = self.drag { Some(((self.ui.mouse.x - x) / w).clamp(0.0, 1.0)) } else { None } }
+    pub fn drags(&mut self) {
+        let m = self.ui.mouse;
+        match self.drag {
+            Drag::Volume(x, w) => self.set_volume(((m.x - x) / w) as f64),
+            Drag::Thumb(a, y, at, ratio) => self.scroll(a).jump(at + (m.y - y) / ratio),
+            Drag::Select(_) => self.point(true),
+            _ => {}
+        }
+    }
+    fn set_volume(&mut self, v: f64) {
+        self.lib.volume = (v.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+        if let Some(p) = &self.player { p.volume(self.lib.volume) }
+        self.save_at = Some(self.now() + 0.4);
+    }
+    pub fn release(&mut self) {
+        self.ui.find_hot();
+        let (down, drag) = (std::mem::take(&mut self.ui.down), std::mem::replace(&mut self.drag, Drag::None));
+        match drag {
+            Drag::Seek(x, w) => if self.duration > 0.0 && self.loaded.is_some() { let to = ((self.ui.mouse.x - x) / w).clamp(0.0, 1.0) as f64 * self.duration; self.seek(to) },
+            Drag::Swipe(from) => {
+                let by = self.ui.mouse.x - from;
+                self.swiped = (by, self.now());
+                if by.abs() > self.art_width / 4.0 { if by < 0.0 { self.next(true) } else { self.previous() } }
+            }
+            Drag::None => if let Some((id, act)) = self.top() { if id == down { self.act(act) } },
+            _ => {}
+        }
+    }
+    pub fn scroll(&mut self, a: Area) -> &mut Scroll {
+        match a { Area::View => &mut self.view, Area::Places => &mut self.places, Area::Queue => &mut self.queued, Area::Lines => &mut self.lined, Area::Dialog => &mut self.sheet }
+    }
+    pub fn wheel(&mut self, by: f32) {
+        let m = self.ui.mouse;
+        let Some(area) = self.ui.areas.iter().rev().find(|a| a.0.contains(m)).map(|a| a.1) else { return };
+        self.scroll(area).by(by);
+        if area == Area::Lines { self.browse_until = self.now() + 3.0 }
+    }
+
+    // ---- Keyboard ----
+    pub fn typing_in(&mut self) -> Option<&mut Field> { match self.ui.focus { SEARCH => Some(&mut self.search), TYPED if self.dialog_open => Some(&mut self.typed), _ => None } }
+    pub fn typed(&mut self, text: &str) {
+        let now = self.now();
+        let Some(f) = self.typing_in() else { return };
+        f.insert(text); f.ime.clear(); f.blink = now;
+        if self.ui.focus == SEARCH { self.typed_search() }
+    }
+    pub fn key(&mut self, key: Key, ctrl: bool, shift: bool, clip: &mut dyn FnMut(Option<String>) -> Option<String>) {
+        let now = self.now();
+        self.ui.tip_since = f64::MAX;
+        if key == Key::Escape {
+            if self.dialog_open { self.close_dialog() } else if self.full { self.act(Act::CloseFull) } else { self.ui.focus = 0; self.ui.ring = false }
+            return
+        }
+        if key == Key::Tab { return self.step_focus(!shift) }
+        if self.typing_in().is_some() {
+            if key == Key::Enter { return match self.dialog { Some(Dialog::Import { .. }) => self.act(Act::Import), Some(Dialog::Menu(_)) if self.dialog_open => self.act(Act::Create), _ => {} } }
+            let Some(f) = self.typing_in() else { return };
+            f.blink = now;
+            let before = f.text.len();
+            let was = f.text.clone();
+            match key {
+                Key::Left if !shift && !ctrl && !f.range().is_empty() => { let to = f.range().start; f.go(to, false) }
+                Key::Right if !shift && !ctrl && !f.range().is_empty() => { let to = f.range().end; f.go(to, false) }
+                Key::Left => { let to = f.stop(false, ctrl); f.go(to, shift) }
+                Key::Right => { let to = f.stop(true, ctrl); f.go(to, shift) }
+                Key::Home => f.go(0, shift), Key::End => f.go(before, shift),
+                Key::Backspace => f.erase(false, ctrl), Key::Delete => f.erase(true, ctrl),
+                Key::Letter('a') if ctrl => { f.anchor = 0; f.caret = before }
+                Key::Letter('c' | 'x') if ctrl => if !f.range().is_empty() { clip(Some(f.text[f.range()].to_string())); if key == Key::Letter('x') { f.insert("") } },
+                Key::Letter('v') if ctrl => if let Some(t) = clip(None) { f.insert(&t) },
+                _ => {}
+            }
+            if f.text != was && self.ui.focus == SEARCH { self.typed_search() }
+            return
+        }
+        if self.ui.ring && self.ui.focus != 0 {
+            let Some(act) = self.ui.hits.iter().find(|h| h.id == self.ui.focus).map(|h| h.act.clone()) else { self.ui.focus = 0; return };
+            let side = match key { Key::Right | Key::Up => 1.0, Key::Left | Key::Down => -1.0, _ => 0.0 };
+            match act {
+                Act::Seek(..) if side != 0.0 && !ctrl => { let to = (self.position() + side * 5.0).clamp(0.0, self.duration); if self.loaded.is_some() { self.seek(to) } return }
+                Act::Volume(..) if side != 0.0 && !ctrl => { let to = self.lib.volume + side as f64 * 0.05; return self.set_volume(to) }
+                Act::Seek(..) | Act::Volume(..) | Act::Swipe => {}
+                _ if key == Key::Enter || key == Key::Space => return self.act(act),
+                _ => {}
+            }
+        }
+        if self.dialog_open { return }
+        match key {
+            Key::Space => self.toggle(),
+            Key::Right if ctrl => self.next(true), Key::Left if ctrl => self.previous(),
+            Key::Up => self.nudge(-70.0), Key::Down => self.nudge(70.0), Key::PageUp => self.nudge(-500.0), Key::PageDown => self.nudge(500.0),
+            Key::Home => self.nudge(-1e9), Key::End => self.nudge(1e9),
+            _ => {}
+        }
+    }
+    fn nudge(&mut self, by: f32) { if self.full { self.lined.by(by); self.browse_until = self.now() + 3.0 } else { self.view.by(by) } }
+    fn step_focus(&mut self, on: bool) {
+        let mut stops: Vec<(u64, Rect)> = vec![];
+        for h in &self.ui.hits {
+            if matches!(h.act, Act::CloseDialog) && h.rect.width() > 500.0 { stops.clear(); continue }
+            if !h.wall && !matches!(h.act, Act::Swipe | Act::Thumb(..) | Act::Logo | Act::Line(_) | Act::Minimize | Act::Maximize | Act::Quit) { stops.push((h.id, h.rect)) }
+        }
+        if stops.is_empty() { return }
+        let n = stops.len();
+        let i = stops.iter().position(|s| s.0 == self.ui.focus).map_or(if on { 0 } else { n - 1 }, |i| (i + if on { 1 } else { n - 1 }) % n);
+        self.ui.focus = stops[i].0; self.ui.ring = true;
+        let now = self.now();
+        if let Some(f) = self.typing_in() { f.anchor = 0; f.caret = f.text.len(); f.blink = now }
+        // Brings half hidden rows into view
+        let r = stops[i].1;
+        if let Some((area, a)) = self.ui.areas.iter().rev().find(|a| a.0.contains(Point::new(r.center_x(), r.center_y()))).copied() {
+            let (top, end) = if a == Area::View { (area.top + 110.0, area.bottom - 130.0) } else { (area.top + 10.0, area.bottom - 20.0) };
+            let by = if r.top < top { r.top - top } else if r.bottom > end { r.bottom - end } else { 0.0 };
+            if by != 0.0 { self.scroll(a).by(by + by.signum() * 60.0) }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Key { Escape, Tab, Enter, Space, Left, Right, Up, Down, Home, End, PageUp, PageDown, Backspace, Delete, Letter(char) }

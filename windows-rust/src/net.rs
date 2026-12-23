@@ -1,0 +1,318 @@
+//! Search, playlist import, lyrics and stream links. Everything here blocks and runs on its own thread.
+use crate::store::{Playlist, Track, Tracks};
+use regex_lite::Regex;
+use serde_json::{json, Value};
+use std::{collections::HashMap, io::{Read, Write}, net::{TcpListener, TcpStream}, os::windows::process::CommandExt,
+    path::PathBuf, process::Command, sync::{Arc, LazyLock, Mutex}, time::{Duration, Instant}};
+
+pub const AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0";
+type Res<T> = Result<T, String>;
+
+static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| agent(Some(15)));
+static STREAMS: LazyLock<ureq::Agent> = LazyLock::new(|| agent(None));
+
+fn agent(seconds: Option<u64>) -> ureq::Agent {
+    ureq::Agent::config_builder().timeout_global(seconds.map(Duration::from_secs)).timeout_connect(Some(Duration::from_secs(15)))
+        .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls)
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
+        .max_idle_connections_per_host(8).user_agent(AGENT).build().new_agent()
+}
+
+pub fn bytes(url: &str) -> Res<Vec<u8>> {
+    HTTP.get(url).call().and_then(|r| r.into_body().with_config().limit(32 << 20).read_to_vec()).map_err(|e| e.to_string())
+}
+fn text(url: &str, agent: &str) -> Res<String> {
+    HTTP.get(url).header("User-Agent", agent).call()
+        .and_then(|r| r.into_body().with_config().limit(32 << 20).read_to_string()).map_err(|e| e.to_string())
+}
+fn str(v: &Value) -> String { v.as_str().unwrap_or("").to_string() }
+pub fn encode(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// Searches the Songs section of YouTube Music.
+pub fn search(query: &str) -> Res<Tracks> {
+    let body = json!({ "context": { "client": { "clientName": "WEB_REMIX", "clientVersion": "1.20260101.01.00", "hl": "en" } },
+        "query": query, "params": "EgWKAQIIAWoMEA4QChADEAQQCRAF" }).to_string();
+    let reply = HTTP.post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+        .header("Content-Type", "application/json").header("Origin", "https://music.youtube.com").send(&body)
+        .and_then(|r| r.into_body().with_config().limit(32 << 20).read_to_vec()).map_err(|e| e.to_string())?;
+    let mut found: Tracks = vec![];
+    walk(&serde_json::from_slice(&reply).map_err(|e| e.to_string())?, &mut found);
+    Ok(found)
+}
+fn walk(node: &Value, found: &mut Tracks) {
+    match node {
+        Value::Array(list) => list.iter().for_each(|n| walk(n, found)),
+        Value::Object(map) => {
+            let Some(row) = map.get("musicResponsiveListItemRenderer") else { return map.values().for_each(|n| walk(n, found)) };
+            let column = |i: usize| row["flexColumns"][i]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"].as_array()
+                .map(|runs| runs.iter().map(|r| r["text"].as_str().unwrap_or("")).collect::<String>()).unwrap_or_default();
+            let (id, title) = (str(&row["playlistItemData"]["videoId"]), column(0));
+            if id.is_empty() || title.is_empty() || found.iter().any(|t| t.id == id) { return }
+            let art = row["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"].as_array()
+                .and_then(|a| a.last()).map(|a| str(&a["url"])).unwrap_or_default();
+            found.push(Arc::new(Track { id, title, artist: column(1).split(" • ").next().unwrap_or("").to_string(),
+                art: sized(&art, 544), explicit: row.to_string().contains("MUSIC_EXPLICIT_BADGE") }));
+        }
+        _ => {}
+    }
+}
+
+/// Google serves its covers in any size.
+fn sized(url: &str, px: u32) -> String {
+    static SIZE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"=w\d+-h\d+").unwrap());
+    SIZE.replace(url, format!("=w{px}-h{px}").as_str()).into_owned()
+}
+/// Rows get by with a small picture.
+pub fn thumb(url: &str) -> String {
+    let url = sized(url, 120);
+    if url.contains("i.ytimg.com/vi/") { url.replace("/hqdefault", "/mqdefault") } else { url }
+}
+
+// ---- yt-dlp ----
+
+/// yt-dlp goes out of date quickly, so it runs from a writable copy that can update itself
+fn tools() -> (PathBuf, PathBuf) {
+    static TOOLS: LazyLock<(PathBuf, PathBuf)> = LazyLock::new(|| {
+        let bundled = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("bin"))).unwrap_or_default();
+        let dir = crate::store::folder().join("bin");
+        let _ = std::fs::create_dir_all(&dir);
+        let (tool, marker) = (dir.join("yt-dlp.exe"), dir.join("version"));
+        let version = concat!("rust ", env!("CARGO_PKG_VERSION"));
+        if (!tool.exists() || std::fs::read_to_string(&marker).unwrap_or_default() != version)
+            && std::fs::copy(bundled.join("yt-dlp.exe"), &tool).is_ok() { let _ = std::fs::write(marker, version); }
+        (tool, bundled.join("deno.exe"))
+    });
+    TOOLS.clone()
+}
+const NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(not(feature = "driver"))]
+pub fn update_tools() { let _ = Command::new(tools().0).arg("-U").creation_flags(NO_WINDOW).output(); }
+
+fn run(args: &[&str]) -> Res<Value> {
+    let (tool, deno) = tools();
+    let out = Command::new(tool).arg("--js-runtimes").arg(format!("deno:{}", deno.display())).arg("--no-warnings")
+        .args(["--socket-timeout", "20"]).args(args)
+        .env("PYTHONIOENCODING", "utf-8").creation_flags(NO_WINDOW).output().map_err(|e| e.to_string())?;
+    if !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).into_owned()) }
+    serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())
+}
+
+struct Link { url: String, agent: String, at: Instant, plan: Option<String> }
+static LINKS: LazyLock<Mutex<HashMap<String, Link>>> = LazyLock::new(Default::default);
+
+/// Finds the audio of a song and returns the address of the relay that plays it; one that ends in .mpd describes the pieces of the song.
+pub fn stream(track: &Track, fresh: bool) -> Res<String> {
+    #[cfg(feature = "driver")]
+    if let Ok(url) = std::env::var("ICETIFY_TONE") {
+        std::thread::sleep(Duration::from_millis(500));
+        LINKS.lock().unwrap().insert(track.id.clone(), Link { url, agent: AGENT.into(), at: Instant::now(), plan: None });
+        return Ok(relay(&track.id));
+    }
+    let known = LINKS.lock().unwrap().get(&track.id).filter(|l| !fresh && l.at.elapsed().as_secs() < 3600).map(|l| l.plan.is_some());
+    if let Some(planned) = known { return Ok(relay(&track.id) + if planned { ".mpd" } else { "" }) }
+    // Spotify songs have no video id: find them by name
+    let is_video = track.id.len() == 11 && track.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    let video = if is_video { track.id.clone() }
+        else { search(&format!("{} {}", track.title, track.artist))?.first().ok_or("Song not found")?.id.clone() };
+    let info = run(&["-f", "bestaudio[ext=m4a]/bestaudio/best", "--no-playlist", "-J", &format!("https://www.youtube.com/watch?v={video}")])?;
+    let agent = info["http_headers"]["User-Agent"].as_str().unwrap_or(AGENT).to_string();
+    let url = info["url"].as_str().ok_or("No audio")?.to_string();
+    let plan = plan(&url, &agent, &info, &relay(&track.id));
+    let address = relay(&track.id) + if plan.is_some() { ".mpd" } else { "" };
+    LINKS.lock().unwrap().insert(track.id.clone(), Link { url, agent, at: Instant::now(), plan });
+    Ok(address)
+}
+
+/// YouTube's songs come in hundreds of pieces. Given only the file, the Windows player reads all of it before the first
+/// sound; told where the list of pieces is, it starts at once.
+fn plan(url: &str, agent: &str, info: &Value, address: &str) -> Option<String> {
+    let codec = info["acodec"].as_str().filter(|c| c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.'))?;
+    let seconds = info["duration"].as_f64().filter(|d| *d > 0.0)?;
+    if info["ext"] != "m4a" { return None }
+    let head = STREAMS.get(url).header("User-Agent", agent).header("Range", "bytes=0-16383").header("Accept-Encoding", "identity").call().ok()?
+        .into_body().with_config().limit(16384).read_to_vec().ok()?;
+    let (start, end) = index(&head)?;
+    let rate = (info["tbr"].as_f64().unwrap_or(128.0) * 1000.0) as u64;
+    Some(format!("<?xml version=\"1.0\" encoding=\"utf-8\"?><MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"static\" mediaPresentationDuration=\"PT{seconds}S\" minBufferTime=\"PT2S\" \
+        profiles=\"urn:mpeg:dash:profile:isoff-on-demand:2011\"><Period><AdaptationSet contentType=\"audio\" mimeType=\"audio/mp4\" subsegmentAlignment=\"true\" subsegmentStartsWithSAP=\"1\">\
+        <Representation id=\"1\" codecs=\"{codec}\" bandwidth=\"{rate}\"><BaseURL>{address}</BaseURL><SegmentBase indexRange=\"{start}-{}\"><Initialization range=\"0-{}\"/></SegmentBase>\
+        </Representation></AdaptationSet></Period></MPD>", end - 1, start - 1))
+}
+/// Where the list of pieces (sidx) starts and ends in an MP4 file.
+fn index(head: &[u8]) -> Option<(usize, usize)> {
+    let mut at = 0;
+    loop {
+        let long = u32::from_be_bytes(head.get(at..at + 4)?.try_into().ok()?) as usize;
+        if long < 8 { return None }
+        match head.get(at + 4..at + 8)? { b"sidx" if at > 0 => return Some((at, at + long)), b"moof" | b"mdat" => return None, _ => at += long }
+    }
+}
+
+/// YouTube wants the browser name that asked for the link, which the Windows player cannot send.
+/// This relay on the own computer adds it; the address holds a secret so other programs cannot use it.
+fn relay(id: &str) -> String {
+    static BASE: LazyLock<(String, u16)> = LazyLock::new(|| {
+        use std::hash::{BuildHasher, Hasher};
+        let secret = || std::collections::hash_map::RandomState::new().build_hasher().finish();
+        let key = format!("{:016x}{:016x}", secret(), secret());
+        let door = TcpListener::bind(("127.0.0.1", 0)).expect("no local port");
+        let port = door.local_addr().map(|a| a.port()).unwrap_or(0);
+        let path = key.clone();
+        std::thread::spawn(move || for guest in door.incoming().flatten() {
+            let path = path.clone();
+            std::thread::spawn(move || { let _ = serve(guest, &path); });
+        });
+        (key, port)
+    });
+    format!("http://127.0.0.1:{}/{}/{}", BASE.1, BASE.0, encode(id))
+}
+fn serve(mut guest: TcpStream, key: &str) -> std::io::Result<()> {
+    guest.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let (mut head, mut byte) = (Vec::new(), [0u8]);
+    while !head.ends_with(b"\r\n\r\n") && head.len() < 16384 {
+        if guest.read(&mut byte)? == 0 { return Ok(()) }
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&head);
+    let mut first = head.split(' ');
+    let (method, path) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
+    let id = path.strip_prefix(&format!("/{key}/"));
+    if let Some(id) = id.and_then(|id| id.strip_suffix(".mpd")) {
+        let plan = LINKS.lock().unwrap().iter().find(|(k, _)| encode(k) == id).and_then(|(_, l)| l.plan.clone()).unwrap_or_default();
+        return write!(guest, "HTTP/1.1 200 OK\r\nContent-Type: application/dash+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{plan}", plan.len())
+    }
+    let link = id.and_then(|id| LINKS.lock().unwrap().iter().find(|(k, _)| encode(k) == id).map(|(_, l)| (l.url.clone(), l.agent.clone())));
+    let Some((url, agent)) = link else { return guest.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") };
+    let range = head.lines().find(|l| l.to_ascii_lowercase().starts_with("range:")).map_or("bytes=0-", |l| l[6..].trim());
+    let reply = match STREAMS.get(&url).header("User-Agent", &agent).header("Range", range).header("Accept-Encoding", "identity").call() {
+        Ok(reply) => reply,
+        Err(ureq::Error::StatusCode(code)) => return write!(guest, "HTTP/1.1 {code} Failed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+        Err(_) => return guest.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+    };
+    let mut out = format!("HTTP/1.1 {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n",
+        if reply.status().as_u16() == 206 { "206 Partial Content" } else { "200 OK" });
+    for name in ["content-type", "content-length", "content-range"] {
+        if let Some(v) = reply.headers().get(name).and_then(|v| v.to_str().ok()) { out += &format!("{name}: {v}\r\n") }
+    }
+    guest.write_all((out + "\r\n").as_bytes())?;
+    if method == "HEAD" { return Ok(()) }
+    std::io::copy(&mut reply.into_body().into_reader(), &mut guest).map(|_| ())
+}
+
+// ---- Import ----
+
+fn with_covers(tracks: Vec<Track>) -> Tracks {
+    let mut out = vec![];
+    for part in tracks.chunks(8) {
+        let jobs: Vec<_> = part.iter().cloned().map(|mut t| std::thread::spawn(move || {
+            if let (true, Some(id)) = (t.art.is_empty(), t.id.strip_prefix("spotify:track:")) {
+                let url = format!("https://open.spotify.com/oembed?url=https://open.spotify.com/track/{id}");
+                if let Some(v) = text(&url, AGENT).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) { t.art = str(&v["thumbnail_url"]) }
+            }
+            Arc::new(t)
+        })).collect();
+        out.extend(jobs.into_iter().filter_map(|j| j.join().ok()));
+    }
+    out
+}
+
+pub fn import(link: &str) -> Res<Playlist> {
+    let spotify = Regex::new(r"(?:open\.spotify\.com/(?:intl-[\w-]+/)?(?:embed/)?|spotify:)(playlist|album)[/:]([A-Za-z0-9]+)").unwrap();
+    let youtube = Regex::new(r"(?:youtube\.com|youtu\.be)/\S*[?&]list=([A-Za-z0-9_-]+)").unwrap();
+    let mut list = if let Some(m) = spotify.captures(link) {
+        let html = text(&format!("https://open.spotify.com/embed/{}/{}", &m[1], &m[2]), AGENT)?;
+        let json = html.split_once("<script id=\"__NEXT_DATA__\"").and_then(|(_, r)| r.split_once('>'))
+            .and_then(|(_, r)| r.split_once("</script>")).ok_or("Spotify changed its page")?.0;
+        let page: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let entity = &page["props"]["pageProps"]["state"]["data"]["entity"];
+        let tracks = entity["trackList"].as_array().ok_or("Spotify changed its page")?.iter().map(|t| Track {
+            id: str(&t["uri"]), title: str(&t["title"]), artist: str(&t["subtitle"]).replace('\u{a0}', " "),
+            art: String::new(), explicit: t["isExplicit"].as_bool().unwrap_or(false) }).collect();
+        let name = str(&entity["name"]);
+        Playlist { name: if name.is_empty() { "Spotify playlist".into() } else { name },
+            art: str(&entity["coverArt"]["sources"][0]["url"]), tracks: with_covers(tracks) }
+    } else if let Some(m) = youtube.captures(link) {
+        let list = run(&["--flat-playlist", "--playlist-end", "500", "-J", &format!("https://www.youtube.com/playlist?list={}", &m[1])])?;
+        let tracks = list["entries"].as_array().map(|e| e.iter().filter(|e| e["id"].is_string()
+            && !matches!(e["title"].as_str(), Some("[Private video]" | "[Deleted video]"))).map(|e| {
+            let by = if e["uploader"].is_string() { str(&e["uploader"]) } else { str(&e["channel"]) };
+            Arc::new(Track { id: str(&e["id"]), title: str(&e["title"]), artist: by.trim_end_matches(" - Topic").to_string(),
+                art: format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", str(&e["id"])), explicit: false })
+        }).collect()).unwrap_or_default();
+        let name = str(&list["title"]);
+        Playlist { name: if name.is_empty() { "YouTube playlist".into() } else { name },
+            art: list["thumbnails"].as_array().and_then(|a| a.last()).map(|t| str(&t["url"])).unwrap_or_default(), tracks }
+    } else { return Err("Paste a Spotify or YouTube playlist link".into()) };
+    if list.tracks.is_empty() { return Err("No songs found".into()) }
+    let mut seen = std::collections::HashSet::new();
+    list.tracks.retain(|t| seen.insert(t.id.clone()));
+    Ok(list)
+}
+
+// ---- Lyrics ----
+
+/// The time is -1 for lyrics without timestamps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line { pub time: f64, pub text: String }
+
+pub fn parse(lrc: &str) -> Vec<Line> {
+    let stamp = Regex::new(r"\[(\d+):(\d+(?:\.\d+)?)\](.*)").unwrap();
+    lrc.lines().filter_map(|row| stamp.captures(row)).map(|m| Line {
+        time: m[1].parse::<f64>().unwrap_or(0.0) * 60.0 + m[2].parse::<f64>().unwrap_or(0.0), text: m[3].trim().to_string() }).collect()
+}
+
+/// Looks up LRCLIB, preferring synced lyrics whose length matches this recording.
+pub fn lyrics(track: &Track, seconds: f64) -> Res<Vec<Line>> {
+    let cut = Regex::new(r"\s*[(\[].*?[)\]]").unwrap().replace_all(&track.title, "").into_owned();
+    let title = if cut.is_empty() { track.title.clone() } else { cut };
+    let artist = track.artist.trim_end_matches(" - Topic");
+    let ask = |query: String| -> Res<Vec<Value>> {
+        let t = text(&format!("https://lrclib.net/api/search?{query}"), "Icetify (https://github.com/cloxyowo/icetify)")?;
+        serde_json::from_str(&t).map_err(|e| e.to_string())
+    };
+    let mut found = ask(format!("track_name={}&artist_name={}", encode(&title), encode(artist)))?;
+    if found.is_empty() { found = ask(format!("q={}", encode(&format!("{artist} {title}"))))? }
+    let gap = |x: &Value| if seconds > 0.0 { (x["duration"].as_f64().unwrap_or(0.0) - seconds).abs() } else { 0.0 };
+    let has = |x: &&Value, name: &str| x[name].as_str().is_some_and(|s| !s.is_empty());
+    let best = found.iter().filter(|x| has(x, "syncedLyrics") && gap(x) <= 8.0).min_by(|a, b| gap(a).total_cmp(&gap(b)));
+    if let Some(x) = best { return Ok(parse(x["syncedLyrics"].as_str().unwrap_or(""))) }
+    Ok(found.iter().find(|x| has(x, "plainLyrics")).map(|x| x["plainLyrics"].as_str().unwrap_or("").split('\n')
+        .map(|l| Line { time: -1.0, text: l.to_string() }).collect()).unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn index_is_found() {
+        let part = |kind: &[u8], long: u32| { let mut v = long.to_be_bytes().to_vec(); v.extend(kind); v.resize(long as usize, 0); v };
+        let file = [part(b"ftyp", 24), part(b"moov", 735), part(b"sidx", 440), part(b"moof", 90)].concat();
+        assert_eq!(super::index(&file), Some((759, 1199)));
+        assert_eq!(super::index(&[part(b"ftyp", 24), part(b"moov", 735), part(b"mdat", 99)].concat()), None);
+        assert_eq!(super::index(&[0; 40]), None);
+        assert_eq!(super::index(b"RIFF"), None);
+    }
+    #[test]
+    fn lrc() {
+        let l = parse("[ar:x]\n[00:01.50] Hello there\n[01:02]\nnope");
+        assert_eq!(l, vec![Line { time: 1.5, text: "Hello there".into() }, Line { time: 62.0, text: "".into() }]);
+    }
+    #[test]
+    fn covers_get_small() {
+        assert_eq!(thumb("https://lh3.googleusercontent.com/a=w544-h544-l90-rj"), "https://lh3.googleusercontent.com/a=w120-h120-l90-rj");
+        assert_eq!(thumb("https://i.ytimg.com/vi/abc/hqdefault.jpg"), "https://i.ytimg.com/vi/abc/mqdefault.jpg");
+        assert_eq!(thumb(""), "");
+    }
+    #[test]
+    fn bad_links_are_refused() { assert!(import("https://example.com/list").is_err()); }
+    #[test]
+    fn encoding() { assert_eq!(encode("a b&ü"), "a%20b%26%C3%BC"); }
+}
+#[cfg(test)]
+mod online {
+    /// Needs the internet: cargo test -- --ignored
+    #[test] #[ignore]
+    fn spotify() { let p = super::import("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"); println!("{:?}", p.map(|p| (p.name, p.art, p.tracks.len(), p.tracks[0].clone()))); }
+}

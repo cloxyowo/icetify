@@ -56,6 +56,7 @@ function sync(box, items, scene, { key, make, update }) {
   for (const node of rows.values()) {
     if (node === next) next = next.nextSibling
     else box.insertBefore(node, next)
+    if (node.fill && !before.has(node)) nearby(box).observe(node)
   }
   box.rows = rows; box.scene = scene
 
@@ -100,37 +101,116 @@ function swap(box, url = '') {
   image.src = url
 }
 
-/** Slowly breathing, blurred artwork. It is blurred once into a small canvas, so it costs nothing to move. */
-function wash(box, url = '') {
-  if (box.url === url) return
-  box.url = url
-  const show = canvas => {
-    if (box.url !== url) return
-    for (const node of box.children) {
-      node.classList.remove('in')
-      setTimeout(() => node.remove(), 900)
-    }
-    if (!canvas) return
-    box.append(canvas)
-    canvas.offsetWidth // start the transition from the hidden state
-    canvas.classList.add('in')
-  }
-  if (!url) return show(null)
-  const image = new Image()
-  image.onload = () => {
-    const canvas = Object.assign(document.createElement('canvas'), { width: 128, height: 80 })
-    const pen = canvas.getContext('2d')
-    const size = Math.max(160 / image.width, 160 / image.height)
-    // Bright covers are toned down so white text stays readable
-    pen.filter = 'blur(9px) saturate(1.5) brightness(.72)'
-    pen.drawImage(image, 64 - image.width * size / 2, 40 - image.height * size / 2, image.width * size, image.height * size)
-    show(canvas)
-  }
-  image.onerror = () => show(null)
-  image.src = url
-}
+/**
+ * The drifting orbs and the blurred cover, painted into one tiny canvas that is stretched over the window.
+ * Every repaint makes the glass above it blur again, so it moves in 10 small steps a second
+ * and rests while the window is in the background. The equalizer bars share the same clock.
+ */
+const aurora = (() => {
+  const canvas = document.getElementById('aurora')
+  const pen = canvas.getContext('2d', { alpha: false, willReadFrequently: true })
+  // Start and travel in % of the window width (x, y) and height (down), then the usual and the festive colour
+  const orbs = [
+    { x: 10, y: 0, down: 0, dx: 34, dy: 0, from: [107, 76, 230, .55], to: [209, 31, 58, .6] },
+    { x: 90, y: 40, down: 0, dx: -26, dy: 6, from: [31, 162, 201, .47], to: [18, 138, 74, .55] },
+    { x: 20, y: 15, down: 100, dx: 42, dy: 0, from: [208, 69, 122, .35], to: [224, 160, 48, .4] }
+  ]
+  let covers = [], url = '', clock = 0, last = 0, timer = 0, festive = 0, wanted = 0, beat = 0
+  const towards = (now, goal, step) => now < goal ? Math.min(goal, now + step) : Math.max(goal, now - step)
 
-/** Long titles travel back and forth instead of being cut off. */
+  function paint() {
+    const w = canvas.width, h = canvas.height, t = (1 - Math.cos(Math.PI * clock / 14)) / 2
+    pen.globalAlpha = 1
+    pen.fillStyle = '#070A14'
+    pen.fillRect(0, 0, w, h)
+    for (const o of orbs) {
+      const x = (o.x + o.dx * t) * w / 100, y = o.y * w / 100 + (o.down + o.dy * t) * h / 100
+      const [r, g, b, a] = o.from.map((c, i) => c + (o.to[i] - c) * festive)
+      const glow = pen.createRadialGradient(x, y, 0, x, y, w * .45)
+      glow.addColorStop(0, `rgba(${r},${g},${b},${a})`)
+      glow.addColorStop(1, `rgba(${r},${g},${b},0)`)
+      pen.fillStyle = glow
+      pen.fillRect(0, 0, w, h)
+    }
+    const size = 1.05 + .15 * t
+    for (const c of covers) {
+      pen.globalAlpha = c.level * .55
+      pen.drawImage(c.image, w * (1 - size) / 2, h * (1 - size) / 2, w * size, h * size)
+    }
+  }
+  function tick() {
+    const now = performance.now(), passed = Math.min(1, (now - last) / 1000)
+    last = now
+    if (!calm.matches) clock += Math.min(.2, passed)
+    festive = towards(festive, wanted, passed / 1.2)
+    for (const c of covers) c.level = towards(c.level, c.goal, passed / .8)
+    covers = covers.filter(c => c.level || c.goal)
+    const fading = festive !== wanted || covers.some(c => c.level !== c.goal)
+    const moving = !calm.matches && !document.hidden && document.hasFocus()
+    if (fading || beat++ % 2 === 0 && moving) paint()
+    const bouncing = bounce(now)
+    timer = fading || moving || bouncing ? setTimeout(tick, fading || bouncing && moving ? 50 : 100) : 0
+    if (!bouncing) beat = 0
+  }
+  /** Three bouncing bars over the artwork of the playing song. */
+  function bounce(now) {
+    const body = document.body.classList
+    if (calm.matches || document.hidden || !body.contains('playing') || body.contains('full')) return false
+    for (const box of document.querySelectorAll('.on > .art > .bars'))
+      [420, 300, 520].forEach((ms, i) => { box.children[i].style.transform = `scaleY(${(.625 - .375 * Math.cos(Math.PI * now / ms)).toFixed(2)})` })
+    return true
+  }
+  function wake() {
+    if (timer) return
+    last = performance.now()
+    tick()
+  }
+  function fit() {
+    canvas.width = 160
+    canvas.height = Math.max(1, Math.round(160 * innerHeight / innerWidth))
+    paint()
+  }
+  addEventListener('resize', fit)
+  addEventListener('focus', wake)
+  document.addEventListener('visibilitychange', wake)
+  fit(); wake()
+
+  return {
+    wake,
+    festive(on) { wanted = on ? 1 : 0; wake() },
+    cover(next = '') {
+      if (url === next) return
+      url = next
+      const show = image => {
+        if (url !== next) return
+        for (const c of covers) c.goal = 0
+        if (image) covers.push({ image, level: 0, goal: 1 })
+        wake()
+      }
+      if (!next) return show(null)
+      const image = new Image()
+      image.onload = () => {
+        const small = Object.assign(document.createElement('canvas'), { width: 128, height: 80 })
+        const brush = small.getContext('2d', { willReadFrequently: true })
+        const size = Math.max(160 / image.width, 160 / image.height)
+        // Bright covers are toned down so white text stays readable
+        brush.filter = 'blur(9px) saturate(1.5) brightness(.72)'
+        brush.drawImage(image, 64 - image.width * size / 2, 40 - image.height * size / 2, image.width * size, image.height * size)
+        show(small)
+      }
+      image.onerror = () => show(null)
+      image.src = next
+    }
+  }
+})()
+
+/** Fills list rows as they come near and empties them again when they are far away. */
+const nearby = box => box.nearby ||= new IntersectionObserver(all => {
+  for (const e of all) if (e.isIntersecting) e.target.fill()
+  else if (!e.target.contains(document.activeElement) || e.target === document.activeElement) e.target.empty()
+}, { root: box.closest('.scroll'), rootMargin: '700px 0px' })
+
+/** Long titles travel there and back once, and again under the mouse, instead of being cut off. */
 const marquees = new ResizeObserver(all => all.forEach(e => measure(e.target)))
 function measure(node) {
   const text = node.firstElementChild

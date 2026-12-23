@@ -132,9 +132,13 @@ async function lyrics(track, seconds) {
 }
 
 const file = () => path.join(app.getPath('userData'), 'library.json')
+const place = () => path.join(app.getPath('userData'), 'position')
 function load() {
-  try { return JSON.parse(fs.readFileSync(file(), 'utf8')) }
-  catch {
+  try {
+    const data = JSON.parse(fs.readFileSync(file(), 'utf8'))
+    if (fs.existsSync(place())) data.at = +fs.readFileSync(place(), 'utf8') || 0
+    return data
+  } catch {
     // Keep a damaged library instead of overwriting it
     if (fs.existsSync(file())) fs.copyFileSync(file(), file() + '.damaged')
     return {}
@@ -143,19 +147,22 @@ function load() {
 function save(data) {
   fs.writeFileSync(file() + '.tmp', JSON.stringify(data))
   fs.renameSync(file() + '.tmp', file())
+  saveAt(data.at)
 }
+/** The position changes all the time, so it is kept apart from the library. */
+function saveAt(at) { fs.writeFileSync(place(), String(at || 0)) }
 
 if (!app.requestSingleInstanceLock()) app.quit()
 else app.whenReady().then(() => {
   setupTools()
-  const handlers = { load, save, search, stream, covers, lyrics, import: importPlaylist }
+  const handlers = { load, save, saveAt, search, stream, covers, lyrics, import: importPlaylist }
   for (const [name, fn] of Object.entries(handlers)) ipcMain.handle(name, (_, ...args) => fn(...args))
   session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['https://*.googlevideo.com/*'] },
     (details, done) => done({ requestHeaders: { ...details.requestHeaders, 'User-Agent': streamAgent } }))
   const window = new BrowserWindow({
     width: 1280, height: 820, minWidth: 940, minHeight: 620, backgroundColor: '#070A14',
     titleBarStyle: 'hidden', titleBarOverlay: { color: '#00000000', symbolColor: '#ffffff', height: 36 },
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), backgroundThrottling: false }
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), spellcheck: false }
   })
   window.removeMenu()
   window.webContents.setWindowOpenHandler(({ url }) => { if (url.startsWith('https:')) shell.openExternal(url); return { action: 'deny' } })

@@ -1,0 +1,28 @@
+name: Build native Windows app
+on:
+  push:
+    paths: ['windows-rust/**', '.github/workflows/windows-native.yml']
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run: { working-directory: windows-rust, shell: pwsh }
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - name: Get yt-dlp and Deno
+        run: |
+          New-Item -ItemType Directory -Force ship/bin | Out-Null
+          Invoke-WebRequest https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe -OutFile ship/bin/yt-dlp.exe
+          Invoke-WebRequest https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip -OutFile deno.zip
+          Expand-Archive deno.zip ship/bin -Force
+      - run: ./ship.ps1
+      - name: Make the installer
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$version" installer.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with: { name: icetify-windows-native, path: windows-rust/dist/*.exe, if-no-files-found: error }

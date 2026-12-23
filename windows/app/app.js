@@ -22,7 +22,11 @@ let loading = false, queueRun = 0, fullOpen = false, closing = null
 
 const current = () => lib.queue[lib.index]
 const liked = t => lib.favorites.some(x => x.id === t.id)
-const persist = () => ice.save({ ...lib, at: audio.currentTime || resumeAt })
+const position = () => audio.currentTime || resumeAt
+let saving = 0
+/** Many changes in a row are written to disk once. */
+const persist = () => { clearTimeout(saving); saving = setTimeout(flush, 400) }
+function flush() { clearTimeout(saving); saving = 0; ice.save({ ...lib, at: position() }) }
 
 function el(tag, props = {}, ...children) {
   const node = Object.assign(document.createElement(tag), props)
@@ -51,6 +55,9 @@ function artistLine(t) {
 const names = t => el('div', { className: 'names' }, el('div', { className: 'title', textContent: t.title }), artistLine(t))
 const bars = () => el('div', { className: 'bars' }, el('i'), el('i'), el('i'))
 
+/** Rows are 54px wide, so they get by with a small picture. */
+const thumb = url => (url || '').replace(/=w\d+-h\d+/, '=w120-h120').replace(/(i\.ytimg\.com\/vi\/[^/]+\/)hqdefault/, '$1mqdefault')
+
 /** How sync() builds a song row; node.item and node.index always point at the current song. */
 const rows = (onclick, isOn, ...actions) => ({
   key: t => t.id,
@@ -58,10 +65,17 @@ const rows = (onclick, isOn, ...actions) => ({
     const node = el('div', { className: 'track', tabIndex: 0 })
     node.onclick = () => onclick(node.item, node.index)
     node.onkeydown = e => { if (e.key === 'Enter' && e.target === node) node.onclick() }
+    node.fill = () => {
+      if (node.firstChild) return
+      node.append(art(thumb(node.item.art), bars()), names(node.item), ...actions.map(make => make(node)))
+      const heart = node.querySelector('.heart')
+      if (heart) setHeart(heart, liked(node.item))
+    }
+    node.empty = () => node.replaceChildren()
     return node
   },
   update(node, t, i, isNew) {
-    if (isNew) node.append(art(t.art, bars()), names(t), ...actions.map(make => make(node)))
+    if (isNew && i < 14) node.fill() // the rest follows when it comes into view
     node.classList.toggle('on', isOn(t, i))
     const heart = node.querySelector('.heart')
     if (heart) setHeart(heart, liked(t), !isNew)
@@ -108,7 +122,7 @@ function renderPlaces(searching) {
     make: () => { const node = el('button', { className: 'tab', type: 'button' }); node.onclick = () => go('Playlist', node.item.name); return node },
     update(node, p) {
       const cover = coverOf(p), count = songs(p.tracks.length)
-      if (node.cover !== cover || node.count !== count) node.replaceChildren(art(cover),
+      if (node.cover !== cover || node.count !== count) node.replaceChildren(art(thumb(cover)),
         el('span', { className: 'names' }, el('span', { textContent: p.name }), el('small', { textContent: count })))
       node.cover = cover; node.count = count
       node.classList.toggle('on', !searching && tab === 'Playlist' && open === p.name)
@@ -200,12 +214,13 @@ function renderPlayer() {
   body.toggle('idle', !t)
   body.toggle('playing', !audio.paused)
   body.toggle('loading', loading)
+  aurora.wake()
   for (const id of ['npTitle', 'fullTitle']) marquee($(id), t?.title || '')
   $('miniTitle').textContent = t?.title || ''
   $('miniArtist').textContent = t?.artist || ''
   for (const id of ['npArtist', 'fullArtist']) $(id).replaceChildren(...(t ? [artistLine(t)] : []))
   for (const id of ['cover', 'miniArt', 'fullCover']) swap($(id), t?.art)
-  wash($('wash'), t?.art)
+  aurora.cover(t?.art)
   for (const id of ['npHeart', 'fullHeart']) setHeart($(id), !!t && liked(t), $(id).song === t?.id), $(id).song = t?.id
   sync($('queue'), lib.queue, queueRun, rows((_, i) => { lib.index = i; start() }, (_, i) => i === lib.index,
     node => icon('close', 'Remove from queue', () => dequeue(node.index))))
@@ -360,7 +375,7 @@ function menu(t) {
   const create = () => name.value.trim() && addTo(name.value.trim(), t)
   name.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); create() } }
   const act = (label, fn) => el('button', { className: 'action', type: 'button', textContent: label, onclick: () => { $('modal').close(); fn() } })
-  modal(null, el('div', { className: 'track' }, art(t.art), names(t)),
+  modal(null, el('div', { className: 'track' }, art(thumb(t.art)), names(t)),
     el('div', { className: 'actions' },
       act('Play next', () => { lib.queue.splice(lib.queue.length ? lib.index + 1 : 0, 0, t); persist(); render() }),
       act('Add to queue', () => { lib.queue.push(t); persist(); render() }),
@@ -410,12 +425,13 @@ function openFull() {
   for (const [id, delay] of [['panel', 40], ['words', 110]])
     motion($(id), [{ transform: 'translateY(90px)' }, { transform: 'none' }], { ...SPRINGS.slide, delay, fill: 'backwards' })
   active = -2
-  measure($('fullTitle')); renderStyles(); loadLyrics()
+  measure($('fullTitle')); renderStyles(); loadLyrics(); animateLyrics()
 }
 function closeFull() {
   if (!fullOpen) return
   fullOpen = false
   document.body.classList.remove('full')
+  aurora.wake()
   closing = motion($('full'), [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(100%)' }],
     { duration: 280, easing: 'cubic-bezier(.4,0,1,1)', fill: 'forwards' })
   closing.onfinish = () => { $('full').hidden = true; closing.cancel(); closing = null }
@@ -469,23 +485,35 @@ function drawLyrics() {
     // Instrumental break: three dots that fill up and breathe
     : [1, 2, 3].map(() => el('span', { className: 'dot' }))))))
   motion($('lines'), [{ opacity: 0 }, { opacity: 1 }], { duration: 400 })
+  animateLyrics()
 }
 /** Let the listener scroll around, then glide back after a moment. */
 function browseLyrics() {
   $('lines').classList.add('browsing')
   clearTimeout(browseLyrics.timer)
-  browseLyrics.timer = setTimeout(() => { $('lines').classList.remove('browsing'); active = -2 }, 3000)
+  browseLyrics.timer = setTimeout(() => { $('lines').classList.remove('browsing'); active = -2; animateLyrics() }, 3000)
 }
 const offset = () => lib.offsets[current()?.id] || 0
-function shift(by) { if (current()) { lib.offsets[current().id] = by === 0 ? 0 : offset() + by; persist(); renderStyles() } }
+function shift(by) { if (current()) { lib.offsets[current().id] = by === 0 ? 0 : offset() + by; persist(); renderStyles(); animateLyrics() } }
 function renderStyles() {
   $('styles').replaceChildren(...STYLES.map(s => pill(s, () => { lib.style = s; persist(); renderStyles(); drawLyrics() }, s === lib.style)),
     pill('Earlier', () => shift(.5)), pill('Later', () => shift(-.5)), ...(offset() ? [pill(`Reset ${offset()}s`, () => shift(0))] : []))
 }
 
+/** Runs only while lyrics are on screen and moving. */
 function animateLyrics() {
-  requestAnimationFrame(animateLyrics)
+  if (!animateLyrics.frame) animateLyrics.frame = requestAnimationFrame(stepLyrics)
+}
+/** Colour alone looks the same at half the frame rate; words that move get every frame. */
+function nextLyrics() {
+  if (['Bounce', 'Wave', 'Rise'].includes(lib.style)) return animateLyrics()
+  clearTimeout(nextLyrics.timer)
+  nextLyrics.timer = setTimeout(animateLyrics, 24)
+}
+function stepLyrics() {
+  animateLyrics.frame = 0
   if (!fullOpen || !(words[0]?.time >= 0) || wordsFor !== current()?.id) return
+  if (!audio.paused) nextLyrics()
   const now = (loaded ? audio.currentTime : resumeAt) + offset() + .15
   const at = words.findLastIndex(l => l.time <= now)
   const nodes = $('lines').children
@@ -497,7 +525,7 @@ function animateLyrics() {
       node.style.setProperty('--o', Math.max(.22, .55 - away * .07))
       node.style.setProperty('--b', `${Math.min(4, away)}px`)
       node.style.removeProperty('--fade')
-      if (i !== at) for (const span of node.children) span.style.cssText = ''
+      if (i !== at) for (const span of node.children) if (span.css !== '') span.style.cssText = span.css = ''
     }
     if (nodes[at] && !$('lines').classList.contains('browsing'))
       glide($('lines'), nodes[at].offsetTop - $('lines').clientHeight * .28, 650)
@@ -518,13 +546,14 @@ function animateLyrics() {
     from += size + 1
     const arc = Math.sin(fill * Math.PI)
     let color = .33 + .67 * fill, move = '', glow = ''
-    if (!line.text) { span.style.color = `rgba(255,255,255,${color})`; return }
+    if (!line.text) { span.style.color = span.css = `rgba(255,255,255,${color})`; return }
     if (lib.style === 'Glow') glow = `0 0 24px rgba(155,216,255,${fill * .8})`
     if (lib.style === 'Bounce') move = `translateY(${-arc * 12}px) scale(${1 + arc * .12})`
     if (lib.style === 'Wave') move = `translateY(${Math.sin(now * 5.5 - i * .8) * 4}px)`
     if (lib.style === 'Rise') { move = `translateY(${(1 - fill) * 14}px)`; color = .15 + .85 * fill }
     if (lib.style === 'Typewriter') color = fill > 0 ? 1 : 0
-    span.style.cssText = `color:rgba(255,255,255,${color});transform:${move};text-shadow:${glow}`
+    const css = `color:rgba(255,255,255,${color});transform:${move};text-shadow:${glow}`
+    if (span.css !== css) span.style.cssText = span.css = css
   })
 }
 
@@ -532,7 +561,7 @@ function metadata(t) {
   navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist, artwork: t.art ? [{ src: t.art }] : [] })
 }
 function christmas() {
-  document.body.classList.toggle('festive', lib.festive)
+  aurora.festive(lib.festive)
   $('logo').lastElementChild.textContent = lib.festive ? 'Icetify 🎄' : 'Icetify'
   document.querySelectorAll('.flake').forEach(f => f.remove())
   if (lib.festive) for (let i = 0; i < 70; i++) {
@@ -556,7 +585,9 @@ $('lines').addEventListener('pointerdown', e => { if (e.offsetX > $('lines').cli
 swipeCover()
 lens($('searchbar'), 99)
 lens(document.querySelector('footer'), 32)
+audio.onseeked = animateLyrics
 audio.ontimeupdate = () => {
+  if (document.hidden) return
   const length = audio.duration || 0
   for (const box of document.querySelectorAll('.transport')) {
     const seek = box.querySelector('input')
@@ -565,7 +596,7 @@ audio.ontimeupdate = () => {
     paintSeek(box, audio.currentTime)
   }
 }
-audio.onplay = audio.onpause = renderPlayer
+audio.onplay = audio.onpause = () => { renderPlayer(); animateLyrics() }
 audio.onwaiting = () => { if (!audio.paused) setLoading(true) }
 audio.onplaying = () => { failures = 0; setLoading(false) }
 audio.onended = () => next(false)
@@ -599,7 +630,9 @@ function tick() {
   $('sleep').classList.toggle('on', !!sleepAt)
 }
 setInterval(tick, 5000)
-setInterval(() => { if (!audio.paused) persist() }, 5000)
+setInterval(() => { if (!audio.paused) ice.saveAt(position()) }, 5000)
+addEventListener('pagehide', () => saving ? flush() : ice.saveAt(position()))
+for (const event of ['focus', 'blur']) addEventListener(event, () => document.body.classList.toggle('away', event === 'blur'))
 let taps = 0, tapTimer
 $('logo').onclick = () => {
   clearTimeout(tapTimer); tapTimer = setTimeout(() => taps = 0, 500)
@@ -618,5 +651,5 @@ ice.load().then(saved => {
   resumeAt = saved.at || 0
   audio.volume = $('volume').value = lib.volume
   $('volume').style.setProperty('--p', `${lib.volume * 100}%`)
-  christmas(); animateLyrics(); find()
+  christmas(); find()
 })
