@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -175,6 +176,8 @@ fun Modifier.glass(b: Backdrop, corner: Dp = 28.dp, dark: Boolean = true): Modif
     val layer = rememberGraphicsLayer()
     var at by remember { mutableStateOf(Offset.Zero) }
     val liquid = remember { newLiquid() }
+    // Inside a recording made the short way, sizes in dp ask each other forever and the app crashes
+    val screen = LocalDensity.current
     val shape = RoundedCornerShape(corner)
     onGloballyPositioned { me ->
         b.coords?.takeIf { it.isAttached }?.let { at = it.localPositionOf(me, Offset.Zero) }
@@ -184,7 +187,9 @@ fun Modifier.glass(b: Backdrop, corner: Dp = 28.dp, dark: Boolean = true): Modif
             val fx = if (Build.VERSION.SDK_INT >= 33 && liquid is Liquid) liquid.frosted(size, corner.toPx(), minOf(20.dp.toPx(), size.height / 4), soft)
                 else AndroidEffect.createBlurEffect(soft, soft, Shader.TileMode.CLAMP)
             layer.renderEffect = fx.asComposeRenderEffect()
-            layer.record { translate(-at.x, -at.y) { drawLayer(b.layer) } }
+            layer.record(screen, layoutDirection, IntSize(size.width.roundToInt(), size.height.roundToInt())) {
+                translate(-at.x, -at.y) { drawLayer(b.layer) }
+            }
             drawLayer(layer)
             drawRect(if (dark) Color(0x800A0A0B) else Color(0x1FFFFFFF))
         } else drawRect(if (dark) Color(0xE6101016) else Color(0xE61D2233))
@@ -202,6 +207,7 @@ fun TabBar(tabs: List<Pair<String, ImageVector>>, selected: Int, backdrop: Backd
     val layer = rememberGraphicsLayer()
     val liquid = remember { newLiquid() }
     var at by remember { mutableStateOf(Offset.Zero) }
+    val screen = LocalDensity.current // see glass
     val images = tabs.map { rememberVectorPainter(it.second) }
     val measurer = rememberTextMeasurer()
     val names = remember(tabs, measurer) { tabs.map { measurer.measure(it.first, TextStyle(fontSize = 11.sp, fontWeight = FontWeight.SemiBold)) } }
@@ -242,7 +248,7 @@ fun TabBar(tabs: List<Pair<String, ImageVector>>, selected: Int, backdrop: Backd
             val gathered = Color(0x42FFFFFF)
             if (Build.VERSION.SDK_INT >= 33 && liquid is Liquid) {
                 layer.renderEffect = liquid.bend(r.size, round, tall * 0.146f, tall * 0.13f, 0.1f).asComposeRenderEffect()
-                layer.record(size = IntSize(r.width.roundToInt(), r.height.roundToInt())) {
+                layer.record(screen, layoutDirection, IntSize(r.width.roundToInt(), r.height.roundToInt())) {
                     translate(-at.x - r.left, -at.y - r.top) { drawLayer(backdrop.layer) }
                     drawRect(gathered)
                     translate(-r.left, -r.top) { bar() }
