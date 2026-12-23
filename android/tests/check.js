@@ -70,12 +70,14 @@ const tab = name => tap(name, { last: true })
 const see = async (name, what, options) => { const n = await find(what, options); ok(name, !!n, 'it is not on the screen'); if (!n) shot('missing'); return n }
 
 // ---- the app ----
-const forget = () => ['crash', 'events'].forEach(b => quiet(() => adb('logcat', '-c', '-b', b)))
-const problems = () => quiet(() => adb('logcat', '-d', '-b', 'crash', '-v', 'brief')).split('\n').filter(l => l.trim() && !l.startsWith('---------')).join('\n')
+/** What Android wrote down about crashes and freezes. Clearing that log doesn't always work, so older lines are remembered and left out. */
+let earlier = new Set()
+const logged = () => [quiet(() => adb('logcat', '-d', '-b', 'crash', '-v', 'brief')), quiet(() => sh(`logcat -d -b events -s am_anr | grep ${APP} || true`))].join('\n').split('\n').filter(l => l.trim() && !l.startsWith('---------'))
+const problems = () => logged().filter(l => !earlier.has(l)).join('\n')
 function alive(when) {
-  const now = running(), log = problems(), froze = quiet(() => sh(`logcat -d -b events -s am_anr | grep ${APP} || true`))
-  const fine = now !== '' && (!pid || now === pid) && !log.includes(APP) && !froze
-  ok(`still running after ${when}`, fine, `process ${pid || '-'} is now ${now || 'gone'}\n${froze}\n${log.slice(0, 6000)}`)
+  const now = running(), log = problems()
+  const fine = now !== '' && (!pid || now === pid) && !log.includes(APP)
+  ok(`still running after ${when}`, fine, `process ${pid || '-'} is now ${now || 'gone'}\n${log.slice(0, 6000)}`)
   if (!fine) { shot('crashed'); throw Error('The rest was skipped') }
   pid = now
 }
@@ -107,7 +109,7 @@ async function main() {
   fs.mkdirSync(SHOTS, { recursive: true })
   adb('root'); adb('wait-for-device'); await wait(1000)
   console.log('Android', sh('getprop ro.build.version.release'))
-  quiet(() => adb('uninstall', APP)); forget()
+  quiet(() => adb('uninstall', APP))
   sh('settings put system accelerometer_rotation 0; settings put system user_rotation 0; settings put secure immersive_mode_confirmations confirmed')
 
   if (released) {
@@ -115,12 +117,13 @@ async function main() {
     ok('the released version installs', !old, old)
     // Bugs of the released version can't be fixed here, and must not count against the new one
     if (!await open()) note('The released version does not open here')
-    stop(); fill(); forget()
+    stop(); fill()
   }
   const failed = install(apk)
   ok(released ? 'the new version installs over the released one' : 'it installs', !failed, failed)
   if (failed) return
   if (!released) fill()
+  earlier = new Set(logged())
 
   ok('it opens', !!await open(), 'no search field after a minute')
   alive('opening')
