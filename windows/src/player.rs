@@ -22,6 +22,7 @@ impl Player {
         let media = MediaPlayer::new()?;
         media.SetAudioCategory(MediaPlayerAudioCategory::Media)?;
         media.CommandManager()?.SetIsEnabled(false)?; // the app decides what the media keys do
+        if crate::eq::effect::works() { let _ = media.AddAudioEffect(&HSTRING::from(crate::eq::effect::NAME), true, None::<&windows::Foundation::Collections::IPropertySet>); }
         let session = media.PlaybackSession()?;
         let tell = send.clone();
         session.PlaybackStateChanged(&TypedEventHandler::new(move |s: windows::core::Ref<windows::Media::Playback::MediaPlaybackSession>, _| {

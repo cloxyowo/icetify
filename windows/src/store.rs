@@ -1,4 +1,5 @@
 //! The library: favorites, playlists, queue and settings. Same file as the Electron version, so nothing is lost.
+use crate::eq::Sound;
 use serde::Serialize;
 use serde_json::Value;
 use std::{collections::BTreeMap, fs, path::PathBuf, sync::Arc};
@@ -22,13 +23,13 @@ impl Playlist {
 pub struct Library {
     pub favorites: Tracks, pub recent: Tracks, pub playlists: Vec<Playlist>, pub queue: Tracks, pub index: usize,
     pub shuffle: bool, pub repeat: u8, pub volume: f64, pub style: String, pub offsets: BTreeMap<String, f64>,
-    pub festive: bool, pub at: f64, pub discord: bool,
+    pub festive: bool, pub at: f64, pub discord: bool, pub equalizer: Sound,
 }
 
 impl Default for Library {
     fn default() -> Self {
         Library { favorites: vec![], recent: vec![], playlists: vec![], queue: vec![], index: 0, shuffle: false, repeat: 0,
-            volume: 1.0, style: "Glow".into(), offsets: BTreeMap::new(), festive: false, at: 0.0, discord: false }
+            volume: 1.0, style: "Glow".into(), offsets: BTreeMap::new(), festive: false, at: 0.0, discord: false, equalizer: Sound::default() }
     }
 }
 
@@ -67,7 +68,7 @@ fn read(v: &Value) -> Library {
         volume: v["volume"].as_f64().unwrap_or(1.0).clamp(0.0, 1.0), style: v["style"].as_str().map_or(old.style, str::to_string),
         offsets: v["offsets"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_f64()?))).collect(),
         festive: v["festive"].as_bool().unwrap_or(false), at: v["at"].as_f64().unwrap_or(0.0),
-        discord: v["discord"].as_bool().unwrap_or(false),
+        discord: v["discord"].as_bool().unwrap_or(false), equalizer: Sound::read(&v["equalizer"]),
     }
 }
 
@@ -88,10 +89,11 @@ mod tests {
     #[test]
     fn odd_values_are_forgiven() {
         let v = serde_json::json!({ "favorites": [{ "id": "a", "title": "A", "artist": null, "explicit": null }, { "title": "no id" }], "index": 3, "repeat": 9,
-            "volume": null, "playlists": [{ "name": "P", "tracks": [{ "id": "b" }] }], "offsets": { "a": 0.5, "b": null } });
+            "volume": null, "playlists": [{ "name": "P", "tracks": [{ "id": "b" }] }], "offsets": { "a": 0.5, "b": null }, "equalizer": { "on": true, "bands": [3, null, 99] } });
         let l = read(&v);
         assert_eq!((l.favorites.len(), l.favorites[0].title.as_str(), l.repeat, l.volume, l.playlists[0].tracks.len(), l.offsets.len()), (1, "A", 2, 1.0, 1, 1));
+        assert_eq!((l.equalizer.on, l.equalizer.bands[..4].to_vec(), l.equalizer.own), (true, vec![3.0, 0.0, 12.0, 0.0], [0.0; 10]));
         let again = read(&serde_json::to_value(&l).unwrap());
-        assert_eq!((again.favorites, again.index, again.style), (l.favorites, l.index, l.style));
+        assert_eq!((again.favorites, again.index, again.style, again.equalizer), (l.favorites, l.index, l.style, l.equalizer));
     }
 }

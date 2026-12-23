@@ -1,5 +1,5 @@
 //! What the app knows and what every click, key and answer from the internet does to it.
-use crate::{anim::*, discord::{self, Song, Want}, glass::Aurora, images::{Images, Shared}, net::{self, Line}, player::{Event, Player}, store::{self, Library, Playlist, Track, Tracks}, ui::*};
+use crate::{anim::*, discord::{self, Song, Want}, eq, glass::Aurora, images::{Images, Shared}, net::{self, Line}, player::{Event, Player}, store::{self, Library, Playlist, Track, Tracks}, ui::*};
 use skia_safe::{Contains, Image, Point, Rect};
 use windows::Media::Core::MediaSource;
 use std::{collections::HashMap, hash::{BuildHasher, Hasher}, sync::{mpsc::Sender, Arc}, time::{SystemTime, UNIX_EPOCH}};
@@ -16,16 +16,16 @@ pub enum Status { Ready, Loading, Offline }
 pub enum Area { View, Places, Queue, Lines, Dialog }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum WordsAre { Loading, Failed, Missing, Ready }
-pub enum Dialog { Menu(Arc<Track>), Delete, Import { busy: bool, note: &'static str }, Settings }
+pub enum Dialog { Menu(Arc<Track>), Delete, Import { busy: bool, note: &'static str }, Settings, Equalizer }
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Drag { None, Seek(f32, f32), Volume(f32, f32), Swipe(f32), Thumb(Area, f32, f32, f32), Select(f32) }
+pub enum Drag { None, Seek(f32, f32), Volume(f32, f32), Swipe(f32), Thumb(Area, f32, f32, f32), Select(f32), Band(usize, f32, f32) }
 
 #[derive(Clone, Debug)]
 pub enum Act {
     None, Logo, Go(Tab), OpenList(Arc<str>), ImportDialog, Genre(usize), Clear, Search, Row(usize), Heart(Arc<Track>), Menu(Arc<Track>), Unlist(String),
     PlayAll, ShuffleAll, DeleteDialog, Retry, OpenFull, CloseFull, Sleep, QueueRow(usize), Dequeue(usize), Shuffle, Previous, Toggle, Next, Repeat,
     Seek(f32, f32), Volume(f32, f32), Style(&'static str), Shift(f64), Line(f64), RetryLyrics, Swipe, Thumb(Area, f32, f32), CloseDialog, PlayNext, AddToQueue,
-    MoreFrom, AddTo(String), Type, Create, DeleteList, Import, Settings, DiscordOn, Minimize, Maximize, Quit,
+    MoreFrom, AddTo(String), Type, Create, DeleteList, Import, Settings, DiscordOn, Equalizer, EqualizerOn, Preset(usize), Custom, Band(usize, f32, f32), Minimize, Maximize, Quit,
 }
 
 pub const GENRES: [&str; 5] = ["Trending", "Electronic", "Hip-Hop/Rap", "Pop", "Lo-Fi"];
@@ -77,6 +77,7 @@ impl App {
             drag: Drag::None, save_at: None, position_at: 0.0, taps: (0, 0.0), flakes: vec![], snow: (0.0, 0.0), focused: true, hidden: false, maximized: false, window: vec![],
             cover: Cover::default(), cover_box: Rect::default(), logo: None, titles: HashMap::new(), boot: now, beat: (String::new(), -9.0), dropped: (0.0, false), art_width: 400.0, browsed: false, beats: vec![], moving: vec![], lit: None, bar_top: 0.0, discord: None, told: None, says: "", pick: Default::default(), ahead: Default::default(), lib };
         app.ui.now = now;
+        app.tune();
         app.snowfall();
         app.find();
         app
@@ -394,7 +395,7 @@ impl App {
 
     pub fn act(&mut self, act: Act) {
         match act {
-            Act::None | Act::Seek(..) | Act::Volume(..) | Act::Swipe | Act::Thumb(..) | Act::Search | Act::Type => {}
+            Act::None | Act::Seek(..) | Act::Volume(..) | Act::Band(..) | Act::Swipe | Act::Thumb(..) | Act::Search | Act::Type => {}
             Act::Minimize | Act::Maximize | Act::Quit => self.window.push(act),
             Act::Logo => {
                 self.taps = if self.now() - self.taps.1 < 0.5 { (self.taps.0 + 1, self.now()) } else { (1, self.now()) };
@@ -446,6 +447,10 @@ impl App {
             Act::DeleteDialog => self.show(Dialog::Delete),
             Act::Settings => self.show(Dialog::Settings),
             Act::DiscordOn => { self.lib.discord = !self.lib.discord; self.says = "Connecting…"; self.persist() }
+            Act::Equalizer => self.show(Dialog::Equalizer),
+            Act::EqualizerOn => { self.lib.equalizer.on = !self.lib.equalizer.on; self.tune(); self.persist() }
+            Act::Preset(i) => { let e = &mut self.lib.equalizer; e.bands = eq::PRESETS[i].1; e.on = true; self.tune(); self.persist() }
+            Act::Custom => { let e = &mut self.lib.equalizer; e.bands = e.own; e.on = true; self.tune(); self.persist() }
             Act::Menu(t) => self.show(Dialog::Menu(t)),
             Act::CloseDialog => self.close_dialog(),
             Act::DeleteList => { let open = self.open.clone(); self.lib.playlists.retain(|p| Some(p.name.as_str()) != open.as_deref()); self.persist(); self.close_dialog(); self.go(Tab::Browse, None) }
@@ -482,6 +487,8 @@ impl App {
         match act {
             Act::Seek(from, w) => { self.drag = Drag::Seek(from, w) }
             Act::Volume(from, w) => { self.drag = Drag::Volume(from, w); self.drags() }
+            Act::Band(n, _, _) if clicks == 2 => self.set_band(n, 0.0),
+            Act::Band(n, top, h) => { self.drag = Drag::Band(n, top, h); self.drags() }
             Act::Swipe => self.drag = Drag::Swipe(x),
             Act::Thumb(a, long, room) => { let at = self.scroll(a).pos; self.drag = Drag::Thumb(a, self.ui.mouse.y, at, room / long) }
             Act::Search | Act::Type => {
@@ -511,6 +518,7 @@ impl App {
             Drag::Volume(x, w) => self.set_volume(((m.x - x) / w) as f64),
             Drag::Thumb(a, y, at, ratio) => self.scroll(a).jump(at + (m.y - y) / ratio),
             Drag::Select(_) => self.point(true),
+            Drag::Band(n, top, h) => { let db = eq::LOUD * (1.0 - 2.0 * ((m.y - top) / h) as f64); self.set_band(n, if db.abs() < 0.7 { 0.0 } else { db }) }
             _ => {}
         }
     }
@@ -519,6 +527,14 @@ impl App {
         if let Some(p) = &self.player { p.volume(self.lib.volume) }
         self.save_at = Some(self.now() + 0.4);
     }
+    fn set_band(&mut self, n: usize, db: f64) {
+        let e = &mut self.lib.equalizer;
+        e.bands[n] = (db.clamp(-eq::LOUD, eq::LOUD) * 2.0).round() / 2.0;
+        e.own = e.bands; e.on = true;
+        self.tune();
+        self.save_at = Some(self.now() + 0.4);
+    }
+    fn tune(&self) { eq::set(self.lib.equalizer.on, &self.lib.equalizer.bands) }
     pub fn release(&mut self) {
         self.ui.find_hot();
         let (down, drag) = (std::mem::take(&mut self.ui.down), std::mem::replace(&mut self.drag, Drag::None));
@@ -586,7 +602,8 @@ impl App {
             match act {
                 Act::Seek(..) if side != 0.0 && !ctrl => { let to = (self.position() + side * 5.0).clamp(0.0, self.duration); if self.loaded.is_some() { self.seek(to) } return }
                 Act::Volume(..) if side != 0.0 && !ctrl => { let to = self.lib.volume + side as f64 * 0.05; return self.set_volume(to) }
-                Act::Seek(..) | Act::Volume(..) | Act::Swipe => {}
+                Act::Band(n, ..) if side != 0.0 && !ctrl => { let to = self.lib.equalizer.bands[n] + side as f64; return self.set_band(n, to) }
+                Act::Seek(..) | Act::Volume(..) | Act::Band(..) | Act::Swipe => {}
                 _ if key == Key::Enter || key == Key::Space => return self.act(act),
                 _ => {}
             }

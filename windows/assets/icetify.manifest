@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <!-- Lets Windows find the equalizer inside the program itself -->
+  <file name="icetify.exe">
+    <activatableClass name="Icetify.Equalizer" threadingModel="both" xmlns="urn:schemas-microsoft-com:winrt.v1"/>
+  </file>
+</assembly>

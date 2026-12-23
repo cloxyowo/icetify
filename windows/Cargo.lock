@@ -519,6 +519,7 @@ dependencies = [
  "skia-safe",
  "ureq",
  "windows",
+ "windows-core",
  "winit",
  "winresource",
 ]

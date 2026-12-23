@@ -632,6 +632,11 @@ impl App {
             t.draw(c, m.x - t.w / 2.0, m.y + 15.0, ICE);
         }
         self.ui.button(c, id("words", 0), Icon::Lines, bar.left - 102.0, m.y, 38.0, 22.0, (DIM, WHITE), Act::OpenFull, "Lyrics");
+        // In a small window it is only in the settings
+        if bar.left - 164.0 > b.right + gap + (mid + long) / 2.0 {
+            let on = self.lib.equalizer.on;
+            self.ui.button(c, id("tune", 0), Icon::Sliders, bar.left - 142.0, m.y, 38.0, 20.0, if on { (ICE, ICE) } else { (DIM, WHITE) }, Act::Equalizer, "Equalizer");
+        }
         self.slider(c, bar, id("volume", 0), self.lib.volume as f32, Act::Volume(bar.left, bar.width()), matches!(self.drag, Drag::Volume(..)));
     }
     fn times(&mut self) -> (String, String) {

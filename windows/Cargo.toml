@@ -16,11 +16,12 @@ serde_json = { version = "1", features = ["preserve_order"] }
 ureq = { version = "3", default-features = false, features = ["native-tls", "gzip"] }
 regex-lite = "0.1"
 arboard = { version = "3", default-features = false }
+windows-core = "0.101" # what the equalizer's #[implement] refers to
 
 [dependencies.windows]
 version = "0.101" # the one skia-safe uses
-features = ["Foundation", "Foundation_Collections", "Media", "Media_Core", "Media_Playback", "Media_Streaming", "Media_Streaming_Adaptive", "Storage_Streams", "Win32_Foundation", "Win32_Security",
-  "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_Pipes", "Win32_System_Threading",
+features = ["Foundation", "Foundation_Collections", "Media", "Media_Core", "Media_Effects", "Media_MediaProperties", "Media_Playback", "Media_Streaming", "Media_Streaming_Adaptive", "Storage_Streams", "Win32_Foundation", "Win32_Security",
+  "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_WinRT",
   "Win32_UI_WindowsAndMessaging"]
 
 [build-dependencies]

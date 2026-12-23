@@ -19,7 +19,7 @@ impl Driver {
             "playlists": a.lib.playlists.iter().map(|p| (p.name.clone(), p.tracks.len())).collect::<Vec<_>>(), "full": a.full, "words": a.words.len(), "wordsAre": format!("{:?}", a.words_are),
             "active": a.active, "lined": a.lined.pos, "dialog": a.dialog_open, "toast": a.toast.0, "shuffle": a.lib.shuffle, "repeat": a.lib.repeat, "volume": a.lib.volume, "style": a.lib.style, "tasks": a.ui.motions(), "drawn": a.ui.drawn,
             "search": a.search.text, "typed": a.typed.text, "festive": a.lib.festive, "scroll": a.view.pos, "sleep": a.sleep_at.is_some(), "offset": a.offset(), "focus": a.ui.focus, "ring": a.ui.ring,
-            "busy": a.ui.busy, "hits": a.ui.hits.len(), "layers": a.cover.layers.len(), "discord": a.discord_note(), "ahead": a.ahead.2.then_some(&a.ahead.0), "cover": a.cover.layers.last().map(|l| l.0.width()) })
+            "busy": a.ui.busy, "equalizer": a.lib.equalizer, "sound": a.lib.equalizer.name(), "heard": *crate::eq::effect::METER.lock().unwrap(), "hits": a.ui.hits.len(), "layers": a.cover.layers.len(), "discord": a.discord_note(), "ahead": a.ahead.2.then_some(&a.ahead.0), "cover": a.cover.layers.last().map(|l| l.0.width()) })
     }
     pub fn step(&mut self, shell: &mut Shell, events: &ActiveEventLoop) {
         let hidden = shell.hidden();

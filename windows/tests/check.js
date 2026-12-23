@@ -6,6 +6,8 @@ const EXE = process.env.EXE || path.join(__dirname, '../target/release/icetify.e
 const SEC = 200, RATE = 8000, wav = Buffer.alloc(44 + SEC * RATE, 128)
 wav.write('RIFF', 0); wav.writeUInt32LE(36 + SEC * RATE, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22)
 wav.writeUInt32LE(RATE, 24); wav.writeUInt32LE(RATE, 28); wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34); wav.write('data', 36); wav.writeUInt32LE(SEC * RATE, 40)
+// The same with a deep tone, for the equalizer
+const deep = Buffer.from(wav); for (let i = 44; i < deep.length; i++) deep[i] = 128 + Math.round(12 * Math.sin(2 * Math.PI * 62 * (i - 44) / RATE))
 let asked = {}
 const server = http.createServer((q, r) => {
   asked[q.url] = (asked[q.url] || 0) + 1
@@ -13,7 +15,7 @@ const server = http.createServer((q, r) => {
   if (q.url === '/broken') { r.writeHead(403); return r.end() }
   const m = /bytes=(\d+)-(\d*)/.exec(q.headers.range || ''), a = m ? +m[1] : 0, b = m && m[2] ? Math.min(+m[2], wav.length - 1) : wav.length - 1
   r.writeHead(m ? 206 : 200, { 'Content-Type': 'audio/wav', 'Accept-Ranges': 'bytes', 'Content-Length': b - a + 1, ...(m && { 'Content-Range': `bytes ${a}-${b}/${wav.length}` }) })
-  r.end(wav.subarray(a, b + 1))
+  r.end((q.url === '/deep.wav' ? deep : wav).subarray(a, b + 1))
 })
 const song = (i, n = 'Song') => ({ id: `${n}${String(i).padStart(11 - n.length, '0')}`, title: `${n} ${i}`, artist: i % 3 ? 'Someone' : 'Somebody & Friends', art: '', explicit: i % 4 === 0 })
 const list = (n, name) => Array.from({ length: n }, (_, i) => song(i, name))
@@ -84,6 +86,20 @@ const groups = {
     const w = await run('discordlate', `${play}until discord Open Discord on this PC to show your songs\nstate shut\nuntil discord Showing on Discord\nstate shown`, { data: lib({ discord: true }), env: { ICETIFY_DISCORD: late.pipe } })
     late.stop()
     ok('discord opened later', w.s.shut.discord.startsWith('Open') && w.s.shown.discord.startsWith('Showing') && late.got.length === 1, [w.s.shut.discord, w.s.shown.discord])
+  },
+  async equalizer() {
+    const louder = (a, b) => 10 * Math.log10((b.heard[2] - a.heard[2]) / (b.heard[1] - a.heard[1])), near = (x, y) => Math.abs(x - y) < 0.7
+    const { s, saved } = await run('equalizer', `${play}wait 600\nstate a\nwait 1000\nstate b\ntap Equalizer\nwait 500\ntap Preset(1)\nwait 1200\nstate c\nwait 1000\nstate d
+tap Preset(0)\nwait 600\nmove 451 508\ndown\nmove 451 440\nwait 50\nup\nwait 1200\nstate e\nwait 1000\nstate f\ntap Preset(4)\nwait 200\nstate jazz\ntap Custom\nwait 200\nstate own
+key Escape\nwait 500\ntap Next song\nuntil index 3\nuntil loading false\nwait 1500\nstate g\nwait 1000\nstate h\ntap Settings\nwait 400\ntap Equalizer\nwait 400\ntap EqualizerOn\nwait 1200\nstate i\nwait 1000\nstate j\nwait 500`, { tone: '/deep.wav' })
+    ok('equalizer off changes nothing', s.a.sound === 'Off' && near(louder(s.a, s.b), 0), louder(s.a, s.b))
+    ok('bass boost makes the bass louder', s.d.sound === 'Bass boost' && near(louder(s.c, s.d), 4.2), louder(s.c, s.d))
+    ok('a band can be dragged', s.f.sound === 'Custom' && s.f.equalizer.bands[1] === 12 && near(louder(s.e, s.f), 6), [s.f.equalizer, louder(s.e, s.f)])
+    ok('own settings outlast a preset', s.jazz.sound === 'Jazz' && s.own.sound === 'Custom' && s.own.equalizer.bands[1] === 12, s.own.equalizer)
+    ok('the equalizer stays for the next song', s.h.index === 3 && near(louder(s.g, s.h), 6), louder(s.g, s.h))
+    ok('the equalizer can be switched off', s.j.sound === 'Off' && near(louder(s.i, s.j), 0) && saved.equalizer.on === false && saved.equalizer.own[1] === 12, [louder(s.i, s.j), saved.equalizer])
+    const k = await run('equalizerkeys', 'tap Equalizer\nwait 400\n' + 'key Tab\n'.repeat(15) + 'key Up\nkey Up\nkey Down\nwait 100\nstate a\nwait 600', { data: lib({ queue: list(3), equalizer: { on: true, bands: [2, 'x'], own: [] } }) })
+    ok('arrow keys move a band', k.s.a.sound === 'Custom' && k.s.a.equalizer.bands.filter(v => v !== 0).length <= 2 && k.s.a.equalizer.bands.reduce((a, b) => a + b, 0) === 3, k.s.a.equalizer)
   },
   // Finding a song takes 3 seconds here
   async ahead() {

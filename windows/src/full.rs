@@ -1,5 +1,5 @@
 //! The full player with its lyrics, and everything that floats: dialogs, messages, tooltips, window buttons and snow.
-use crate::{anim::*, app::*, glass, ui::*, view::{scaled_rect}};
+use crate::{anim::*, app::*, eq, glass, ui::*, view::{scaled_rect}};
 use skia_safe::{canvas::SaveLayerRec, image_filters, Canvas, Color4f, FilterMode, Image, ImageInfo, MipmapMode, Paint, PaintStyle, Point, Rect, SamplingOptions};
 
 const LABEL: Type = font(14.0, 600);
@@ -323,7 +323,7 @@ impl App {
         let all = at(0.0, 0.0, w, h);
         c.draw_rect(all, &fill(black(0.45 * dim)));
         if self.dialog_open { self.ui.hits.clear(); self.ui.areas.clear(); self.ui.hit(all, id("backdrop", 0), Act::CloseDialog, "") }
-        let wide = 400f32.min(0.9 * w);
+        let wide = if matches!(self.dialog, Some(Dialog::Equalizer)) { 580f32 } else { 400.0 }.min(0.9 * w);
         let long = self.sheet_body(None, 0.0, 0.0, wide - 40.0);
         let tall = long.min(0.8 * h);
         let r = at((w - wide) / 2.0, (h - tall - 40.0) / 2.0 + if self.ui.calm { 0.0 } else { 70.0 * (1.0 - up) }, wide, tall + 40.0);
@@ -417,15 +417,71 @@ impl App {
                 title(self, "Settings", &mut y);
                 if let Some(c) = c { self.switch(c, at(x, y, w, 44.0), "Show my songs on Discord", self.lib.discord, Act::DiscordOn) }
                 y += 46.0;
-                for (text, gap) in [(self.discord_note(), 18.0), (concat!("Icetify ", env!("CARGO_PKG_VERSION")), 10.0)] {
+                let t = self.ui.lines(self.discord_note(), font(13.0, 400), w, 2, 18.2);
+                if let Some(c) = c {
+                    t.draw(c, x, y, DIM);
+                    // Reaches out to the sides, so its text lines up with the rest
+                    self.action(Some(c), at(x - 14.0, y + t.h + 9.0, w + 28.0, 41.0), "Equalizer", Act::Equalizer);
+                    let name = self.ui.text(&format!("{}  ›", self.lib.equalizer.name()), LABEL);
+                    name.draw(c, x + w - name.w, y + t.h + 20.0, DIM);
+                }
+                y += t.h + 62.0;
+                for (text, gap) in [(concat!("Icetify ", env!("CARGO_PKG_VERSION")), 10.0)] {
                     let t = self.ui.lines(text, font(13.0, 400), w, 2, 18.2);
                     if let Some(c) = c { t.draw(c, x, y, DIM) }
                     y += t.h + gap;
                 }
             }
+            Dialog::Equalizer => {
+                title(self, "Equalizer", &mut y);
+                let e = self.lib.equalizer.clone();
+                if !eq::effect::works() {
+                    let t = self.ui.lines("The equalizer needs Windows 10 version 1903 or newer.", font(13.0, 400), w, 2, 18.2);
+                    if let Some(c) = c { t.draw(c, x, y, DIM) }
+                    y += t.h + 10.0;
+                } else {
+                    if let Some(c) = c { self.switch(c, at(x, y, w, 44.0), "Use the equalizer", e.on, Act::EqualizerOn) }
+                    y += 58.0;
+                    let mut left = x;
+                    let presets = eq::PRESETS.iter().enumerate().map(|(i, p)| (p.0, e.preset() == Some(i), Act::Preset(i)));
+                    for (label, on, act) in presets.chain([("Custom", e.preset().is_none(), Act::Custom)]) {
+                        let wide = self.ui.pill_width(label);
+                        if left + wide > x + w && left > x { left = x; y += 45.0 }
+                        if let Some(c) = c { self.ui.pill(c, at(left, y, wide, 37.0), label, on && e.on, act) }
+                        left += wide + 8.0;
+                    }
+                    y += 57.0;
+                    if let Some(c) = c {
+                        let seen = self.ui.fade(id("tuned", 0), if e.on { 1.0 } else { 0.45 }, 0.2);
+                        let (all, one) = (at(x, y, w, 190.0), w / 10.0);
+                        faded(c, all.with_outset((12.0, 12.0)), seen, || for n in 0..10 { self.band(c, n, at(x + one * n as f32, y, one, 190.0)) });
+                    }
+                    y += 200.0;
+                }
+            }
         }
         self.dialog = Some(dialog);
         y - 10.0 - top
+    }
+    /// One band of the equalizer: up is louder, the middle changes nothing.
+    fn band(&mut self, c: &Canvas, n: usize, r: Rect) {
+        let i = id("band", n);
+        let (db, held) = (self.lib.equalizer.bands[n], matches!(self.drag, Drag::Band(m, ..) if m == n));
+        let shown = if held { db as f32 } else { self.ui.spring(id("db", n), db as f32, PRESS) };
+        if held { self.ui.forget(id("db", n)) }
+        let size = self.ui.spring(id("knob", n), if held { 10.0 } else if self.ui.over(i) { 9.0 } else { 7.5 }, POP);
+        let (x, track) = (r.center_x(), at(r.center_x() - 2.5, r.top + 26.0, 5.0, r.height() - 52.0));
+        let y = track.center_y() - shown / eq::LOUD as f32 * track.height() / 2.0;
+        let label = if db == 0.0 { "0".into() } else { format!("{db:+}") };
+        let t = self.ui.text(&label, font(12.0, 600));
+        t.draw(c, x - t.w / 2.0, r.top, if db == 0.0 { DIM } else { WHITE });
+        c.draw_rrect(round(track, 3.0), &fill(white(0.2)));
+        c.draw_rrect(round(Rect::new(track.left, y.min(track.center_y()), track.right, y.max(track.center_y())), 3.0), &fill(ICE));
+        c.draw_circle((x, y), size, &fill(WHITE));
+        let t = self.ui.text(eq::NAMES[n], font(12.0, 400));
+        t.draw(c, x - t.w / 2.0, r.bottom - t.h, DIM);
+        self.ui.outline(c, i, r.with_inset((2.0, -2.0)), 10.0);
+        self.ui.hit(r, i, Act::Band(n, track.top, track.height()), "");
     }
     fn switch(&mut self, c: &Canvas, r: Rect, label: &str, on: bool, act: Act) {
         let i = id("switch", label);

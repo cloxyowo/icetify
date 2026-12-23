@@ -13,6 +13,7 @@ other things it does:
 - playlists, favorites, queue, sleep timer
 - paste a spotify or youtube playlist link and it imports it (has to be public)
 - shows what you're listening to on discord
+- on windows: an equalizer with presets like bass boost, or set it yourself
 - on android: home screen widgets, and casting to your tv or speakers
 
 ## download
