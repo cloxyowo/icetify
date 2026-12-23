@@ -3,7 +3,7 @@ use crate::store::{Playlist, Track, Tracks};
 use regex_lite::Regex;
 use serde_json::{json, Value};
 use std::{collections::{HashMap, HashSet}, io::{Read, Write}, net::{TcpListener, TcpStream}, os::windows::process::CommandExt,
-    path::PathBuf, process::Command, sync::{Arc, Condvar, LazyLock, Mutex}, time::{Duration, Instant}};
+    path::PathBuf, process::Command, sync::{Arc, Condvar, LazyLock, Mutex}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
 pub const AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0";
 type Res<T> = Result<T, String>;
@@ -99,7 +99,8 @@ fn run(args: &[&str]) -> Res<Value> {
     serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())
 }
 
-struct Link { url: String, agent: String, at: Instant, plan: Option<String> }
+/// A link that is cut delivers the first megabyte; the one for the rest is on its way.
+struct Link { url: String, agent: String, at: Instant, plan: Option<String>, cut: bool }
 static LINKS: LazyLock<Mutex<HashMap<String, Link>>> = LazyLock::new(Default::default);
 
 /// Songs that are being looked up right now, so one that is wanted while it is prepared is not looked up twice.
@@ -117,6 +118,43 @@ impl Drop for Turn {
     fn drop(&mut self) { if let Some(a) = ASKED.lock().unwrap().as_mut() { a.remove(&self.0); } ANSWERED.notify_all() }
 }
 
+/// What yt-dlp knows about a song, its link and the browser name that goes with it.
+fn lookup(page: &str, more: &[&str]) -> Res<(Value, String, String)> {
+    let info = run(&[&["-f", "bestaudio[ext=m4a]/bestaudio/best", "--no-playlist", "-J", page], more].concat())?;
+    let agent = info["http_headers"]["User-Agent"].as_str().unwrap_or(AGENT).to_string();
+    let url = info["url"].as_str().ok_or("No audio")?.to_string();
+    Ok((info, url, agent))
+}
+fn size(info: &Value, url: &str) -> Option<u64> {
+    info["filesize"].as_u64().or_else(|| url.split(['?', '&']).find_map(|p| p.strip_prefix("clen="))?.parse().ok())
+}
+fn works(url: &str, agent: &str, at: u64) -> bool {
+    HTTP.get(url).header("User-Agent", agent).header("Range", format!("bytes={at}-{at}")).header("Accept-Encoding", "identity").call().is_ok()
+}
+/// How long to wait until a link works.
+fn pause(info: &Value, now: f64) -> Duration {
+    let at = info["available_at"].as_f64().or_else(|| info["requested_downloads"][0]["available_at"].as_f64()).unwrap_or(0.0);
+    Duration::from_secs_f64((at - now).clamp(0.0, 12.0))
+}
+
+/// Takes twice as long, but its links deliver everything.
+fn thorough(page: &str) -> Res<(Value, String, String)> {
+    let found = lookup(page, &[])?;
+    // The link starts to work a few seconds after it was made
+    std::thread::sleep(pause(&found.0, SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |t| t.as_secs_f64())));
+    for _ in 0..4 { if works(&found.1, &found.2, 0) { break } std::thread::sleep(Duration::from_secs(1)) }
+    Ok(found)
+}
+/// Replaces a cut link while its song may already be playing. Without a link for the same file the song has to start over.
+fn complete(id: &str, long: Option<u64>, found: Res<(Value, String, String)>) {
+    let mut links = LINKS.lock().unwrap();
+    let Some(link) = links.get_mut(id).filter(|l| l.cut) else { return };
+    match found {
+        Ok((info, url, agent)) if long.is_some() && size(&info, &url) == long => { link.url = url; link.agent = agent; link.at = Instant::now(); link.cut = false }
+        _ => { links.remove(id); }
+    }
+}
+
 /// Finds the audio of a song and returns the address of the relay that plays it; one that ends in .mpd describes the pieces of the song.
 pub fn stream(track: &Track, fresh: bool) -> Res<String> {
     let _turn = Turn::wait(&track.id);
@@ -125,7 +163,7 @@ pub fn stream(track: &Track, fresh: bool) -> Res<String> {
     #[cfg(feature = "driver")]
     if let Ok(url) = std::env::var("ICETIFY_TONE") {
         std::thread::sleep(Duration::from_millis(std::env::var("ICETIFY_SLOW").ok().and_then(|t| t.parse().ok()).unwrap_or(500)));
-        LINKS.lock().unwrap().insert(track.id.clone(), Link { url, agent: AGENT.into(), at: Instant::now(), plan: None });
+        LINKS.lock().unwrap().insert(track.id.clone(), Link { url, agent: AGENT.into(), at: Instant::now(), plan: None, cut: false });
         return Ok(relay(&track.id));
     }
     // Spotify songs have no video id: find them by name
@@ -133,15 +171,21 @@ pub fn stream(track: &Track, fresh: bool) -> Res<String> {
     let video = if is_video { track.id.clone() }
         else { search(&format!("{} {}", track.title, track.artist))?.first().ok_or("Song not found")?.id.clone() };
     let page = format!("https://www.youtube.com/watch?v={video}");
-    let ask = |more: &[&str]| run(&[&["-f", "bestaudio[ext=m4a]/bestaudio/best", "--no-playlist", "-J", &page], more].concat());
-    // The links of YouTube's Vision Pro app need no puzzle and come in half the time. A link that didn't play is looked up the thorough way.
-    let quick = if fresh { None } else { ask(&["--extractor-args", "youtube:player_client=visionos"]).ok().filter(|i| i["ext"] == "m4a" && i["url"].is_string()) };
-    let info = match quick { Some(info) => info, None => ask(&[])? };
-    let agent = info["http_headers"]["User-Agent"].as_str().unwrap_or(AGENT).to_string();
-    let url = info["url"].as_str().ok_or("No audio")?.to_string();
+    // The links of YouTube's Vision Pro app need no puzzle and come in half the time, but a third of them stop after the
+    // first megabyte. That is a minute of music, enough to fetch another link. A link that didn't play is looked up the thorough way.
+    let quick = if fresh { None } else { lookup(&page, &["--extractor-args", "youtube:player_client=visionos"]).ok() };
+    if let Some((info, url, agent)) = quick {
+        if let (Some(plan), Some(long)) = (plan(&url, &agent, &info, &relay(&track.id)), size(&info, &url)) {
+            let cut = !works(&url, &agent, long.saturating_sub(1));
+            LINKS.lock().unwrap().insert(track.id.clone(), Link { url, agent, at: Instant::now(), plan: Some(plan), cut });
+            if cut { let id = track.id.clone(); std::thread::spawn(move || complete(&id, Some(long), thorough(&page))); }
+            return Ok(relay(&track.id) + ".mpd")
+        }
+    }
+    let (info, url, agent) = thorough(&page)?;
     let plan = plan(&url, &agent, &info, &relay(&track.id));
     let address = relay(&track.id) + if plan.is_some() { ".mpd" } else { "" };
-    LINKS.lock().unwrap().insert(track.id.clone(), Link { url, agent, at: Instant::now(), plan });
+    LINKS.lock().unwrap().insert(track.id.clone(), Link { url, agent, at: Instant::now(), plan, cut: false });
     Ok(address)
 }
 
@@ -203,13 +247,18 @@ fn serve(mut guest: TcpStream, key: &str) -> std::io::Result<()> {
         let plan = LINKS.lock().unwrap().iter().find(|(k, _)| encode(k) == id).and_then(|(_, l)| l.plan.clone()).unwrap_or_default();
         return write!(guest, "HTTP/1.1 200 OK\r\nContent-Type: application/dash+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{plan}", plan.len())
     }
-    let link = id.and_then(|id| LINKS.lock().unwrap().iter().find(|(k, _)| encode(k) == id).map(|(_, l)| (l.url.clone(), l.agent.clone())));
-    let Some((url, agent)) = link else { return guest.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") };
     let range = head.lines().find(|l| l.to_ascii_lowercase().starts_with("range:")).map_or("bytes=0-", |l| l[6..].trim());
-    let reply = match STREAMS.get(&url).header("User-Agent", &agent).header("Range", range).header("Accept-Encoding", "identity").call() {
-        Ok(reply) => reply,
-        Err(ureq::Error::StatusCode(code)) => return write!(guest, "HTTP/1.1 {code} Failed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
-        Err(_) => return guest.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+    let until = Instant::now() + Duration::from_secs(40);
+    let reply = loop {
+        let link = id.and_then(|id| LINKS.lock().unwrap().iter().find(|(k, _)| encode(k) == id).map(|(_, l)| (l.url.clone(), l.agent.clone(), l.cut)));
+        let Some((url, agent, cut)) = link else { return guest.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") };
+        match STREAMS.get(&url).header("User-Agent", &agent).header("Range", range).header("Accept-Encoding", "identity").call() {
+            Ok(reply) => break reply,
+            // Past the end of a cut link: the other one is about to arrive
+            Err(ureq::Error::StatusCode(403)) if cut && Instant::now() < until => std::thread::sleep(Duration::from_millis(300)),
+            Err(ureq::Error::StatusCode(code)) => return write!(guest, "HTTP/1.1 {code} Failed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+            Err(_) => return guest.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+        }
     };
     let mut out = format!("HTTP/1.1 {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n",
         if reply.status().as_u16() == 206 { "206 Partial Content" } else { "200 OK" });
@@ -313,6 +362,39 @@ mod tests {
         assert_eq!(super::index(&[part(b"ftyp", 24), part(b"moov", 735), part(b"mdat", 99)].concat()), None);
         assert_eq!(super::index(&[0; 40]), None);
         assert_eq!(super::index(b"RIFF"), None);
+    }
+    /// The song plays from a cut link, and what lies behind the cut arrives once the other link is there.
+    #[test]
+    fn cut_links_are_completed() {
+        let door = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let base = format!("http://{}", door.local_addr().unwrap());
+        std::thread::spawn(move || for mut guest in door.incoming().flatten() {
+            let (mut head, mut byte) = (Vec::new(), [0u8]);
+            while !head.ends_with(b"\r\n\r\n") && guest.read(&mut byte).unwrap_or(0) > 0 { head.push(byte[0]) }
+            let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
+            let at: u64 = head.split("bytes=").nth(1).and_then(|r| r.split('-').next()?.parse().ok()).unwrap_or(0);
+            let bad = at > 1_000_000 && head.contains("/cut");
+            let _ = guest.write_all(if bad { b"HTTP/1.1 403 No\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".as_slice() } else { b"HTTP/1.1 206 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx" });
+        });
+        let (cut, all) = (format!("{base}/cut"), format!("{base}/all"));
+        assert_eq!([(&cut, 0), (&cut, 2_000_000), (&all, 2_000_000)].map(|(url, at)| works(url, AGENT, at)), [true, false, true]);
+        let put = |id: &str| LINKS.lock().unwrap().insert(id.into(), Link { url: cut.clone(), agent: AGENT.into(), at: Instant::now(), plan: None, cut: true });
+        put("one"); put("two");
+        assert!(works(&relay("one"), AGENT, 0));
+        let ask = |id: &str| { let url = relay(id); std::thread::spawn(move || works(&url, AGENT, 2_000_000)) };
+        let (one, two) = (ask("one"), ask("two"));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!one.is_finished() && !two.is_finished());
+        let found = |long: u64| Ok((json!({ "filesize": long }), all.clone(), AGENT.to_string()));
+        complete("one", Some(3_000_000), found(3_000_000));
+        complete("two", Some(3_000_000), found(9)); // another file
+        assert_eq!((one.join().unwrap(), two.join().unwrap()), (true, false));
+    }
+    #[test]
+    fn links_that_need_time_get_it() {
+        assert_eq!(size(&json!({}), "https://a/b?x=1&clen=123&y=2"), Some(123));
+        assert_eq!([json!({ "available_at": 103.5 }), json!({ "available_at": 90 }), json!({ "available_at": 9999 }), json!({ "requested_downloads": [{ "available_at": 102 }] }), json!({})]
+            .map(|i| pause(&i, 100.0).as_secs_f64()), [3.5, 0.0, 12.0, 2.0, 0.0]);
     }
     #[test]
     fn lrc() {
