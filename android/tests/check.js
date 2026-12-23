@@ -70,6 +70,7 @@ const tab = name => tap(name, { last: true })
 const see = async (name, what, options) => { const n = await find(what, options); ok(name, !!n, 'it is not on the screen'); if (!n) shot('missing'); return n }
 
 // ---- the app ----
+const forget = () => ['crash', 'events'].forEach(b => quiet(() => adb('logcat', '-c', '-b', b)))
 const problems = () => quiet(() => adb('logcat', '-d', '-b', 'crash', '-v', 'brief')).split('\n').filter(l => l.trim() && !l.startsWith('---------')).join('\n')
 function alive(when) {
   const now = running(), log = problems(), froze = quiet(() => sh(`logcat -d -b events -s am_anr | grep ${APP} || true`))
@@ -106,14 +107,15 @@ async function main() {
   fs.mkdirSync(SHOTS, { recursive: true })
   adb('root'); adb('wait-for-device'); await wait(1000)
   console.log('Android', sh('getprop ro.build.version.release'))
-  quiet(() => adb('uninstall', APP)); quiet(() => adb('logcat', '-c', '-b', 'crash')); quiet(() => adb('logcat', '-c', '-b', 'events'))
+  quiet(() => adb('uninstall', APP)); forget()
   sh('settings put system accelerometer_rotation 0; settings put system user_rotation 0; settings put secure immersive_mode_confirmations confirmed')
 
   if (released) {
     const old = install(released)
     ok('the released version installs', !old, old)
-    ok('the released version opens', !!await open())
-    stop(); fill()
+    // Bugs of the released version can't be fixed here, and must not count against the new one
+    if (!await open()) note('The released version does not open here')
+    stop(); fill(); forget()
   }
   const failed = install(apk)
   ok(released ? 'the new version installs over the released one' : 'it installs', !failed, failed)
